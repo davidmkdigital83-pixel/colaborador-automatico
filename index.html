@@ -215,6 +215,39 @@ pre.code .c{color:var(--dim)}
 #auth h1{font-size:22px;margin:16px 0 4px}#auth .err{color:var(--red);font-size:12.5px;min-height:18px;margin-bottom:6px}
 #cloud{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px}#cloud i{width:7px;height:7px;border-radius:50%;background:var(--green);display:inline-block}#cloud.saving i{background:var(--gold)}#cloud.off i{background:var(--red)}
 ::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:#26262D;border-radius:9px}
+
+/* ---------- celular ---------- */
+.menu-btn,#scrim{display:none}
+@media(max-width:820px){
+  .app{grid-template-columns:1fr;height:100dvh}
+  .side{position:fixed;left:0;top:0;bottom:0;width:272px;z-index:70;transform:translateX(-100%);transition:transform .22s ease;box-shadow:0 0 40px rgba(0,0,0,.6)}
+  body.nav-open .side{transform:none}
+  body.nav-open #scrim{display:block;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:65}
+  .sidefoot{display:none}
+  .menu-btn{display:inline-flex;font-size:18px;padding:6px 10px}
+  .top{height:56px;padding:0 10px;gap:8px}
+  .top .crumb{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px}
+  .user{gap:6px}
+  .user>div:not(.av),#cloud>span,#uav{display:none}
+  .content{padding:14px 12px 90px}
+  h1{font-size:20px}
+  .grid.g2,.grid.g3,.grid.g4,.grid.g5,.grid.g6,.g2,.g3,.g4,.g5,.g6{grid-template-columns:1fr!important}
+  .flowgrid{grid-template-columns:1fr!important}
+  .flowgrid .pv{display:none}
+  .card{padding:14px}
+  .card.pad0,.pad0{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .pad0 table{min-width:640px}
+  .banner{flex-direction:column;align-items:flex-start}
+  .tabs{display:flex;flex-wrap:nowrap;overflow-x:auto;max-width:100%}
+  .tabs button{white-space:nowrap}
+  .between>.row{width:100%}
+  .between>.row>.btn{flex:1;justify-content:center}
+  .inp,select.inp,textarea.inp{font-size:16px}
+  .ov{padding:0;place-items:end center}
+  .modal{max-width:100%!important;width:100%;max-height:94dvh;border-radius:16px 16px 0 0}
+  .modal .grid[style*="240px"],.modal .grid[style*="1fr 2"]{grid-template-columns:1fr!important}
+  #toasts{left:12px;right:12px;bottom:12px}
+}
 </style>
 </head>
 <body>
@@ -224,8 +257,10 @@ pre.code .c{color:var(--dim)}
     <nav class="nav" id="nav"></nav>
     <div class="sidefoot"><button class="btn ghost" style="width:100%;justify-content:center" onclick="toggleSide()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg><span>Recolher menu</span></button></div>
   </aside>
+  <div id="scrim" onclick="document.body.classList.remove('nav-open')"></div>
   <div class="main">
     <header class="top">
+      <button class="btn ghost sm menu-btn" onclick="document.body.classList.toggle('nav-open')" aria-label="Abrir menu">☰</button>
       <div class="crumb" id="crumb"></div>
       <div class="user">
         <span id="cloud"><i></i><span>Salvo</span></span>
@@ -376,7 +411,7 @@ let R={page:'dashboard',arg:null};
 const UI={period:30,flowAgent:null,flowStage:'abertura',flowPlatform:null,convo:null,convoFilter:'todas',calMonth:null,galFolder:'all',galType:'all',galSort:'recent',postView:'cal',mailTab:'enviado',trkSource:'all',affTab:'meus',wiz:null,simulate:null};
 function go(p,arg){location.hash=p+(arg?'/'+arg:'')}
 window.addEventListener('hashchange',route);
-function route(){const [p,a]=(location.hash.slice(1)||'dashboard').split('/');R.page=p;R.arg=a||null;render()}
+function route(){document.body.classList.remove('nav-open');const [p,a]=(location.hash.slice(1)||'dashboard').split('/');R.page=p;R.arg=a||null;render()}
 function toggleSide(){$('#app').classList.toggle('collapsed')}
 function renderNav(){
   $('#nav').innerHTML=ROUTES.map(r=>r.g?`<div class="grp">${r.g}</div>`:
