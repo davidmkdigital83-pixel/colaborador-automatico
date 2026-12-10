@@ -124,7 +124,7 @@ export const handler = async (req: Request): Promise<Response> => {
         const sys = buildSystemPrompt(agent, products, { name: p.leadName || "Ana Souza", source: "teste" }, p.channel === "telegram" ? "Telegram" : "WhatsApp", ["Esta é uma conversa de teste do dono do agente."]);
         const r = await callModel(sec.openai_key, sec.openai_model, sys, hist);
         if (!r.ok) return json({ error: "A OpenAI não respondeu: " + (r.error || r.status) }, 502);
-        return json({ replies: r.replies, show_products: !!r.out.show_products, create_pix: r.out.create_pix || null, discount: Number(r.out.discount || 0), handoff: !!r.out.handoff, stage: r.out.stage || null });
+        return json({ replies: r.replies, show_products: !!r.out.show_products, charge: r.out.charge || null, resend_pix: !!r.out.resend_pix, create_pix: r.out.create_pix || null, discount: Number(r.out.discount || 0), handoff: !!r.out.handoff, stage: r.out.stage || null });
       }
       // ---------- Testar chaves
       case "test_keys": {

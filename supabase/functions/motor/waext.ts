@@ -5,7 +5,7 @@
 //   op=mine   { chat, text }                          → o dono respondeu à mão (pausa o bot nessa conversa)
 //   op=poll   {}                                      → devolve as mensagens a enviar
 //   op=ack    { results:[{id, ok, error}] }           → confirma o envio
-import { sb, json, CORS, getBot, upsertLead, onStart, onText, logMsg, Bot } from "./engine.ts";
+import { sb, json, CORS, getBot, upsertLead, onStart, inbound, logMsg, Bot } from "./engine.ts";
 
 async function claim(bot: Bot) {
   // reenvia o que ficou preso em "enviando" há mais de 3 minutos (navegador fechado no meio)
@@ -46,7 +46,7 @@ export const handler = async (req: Request): Promise<Response> => {
         const ref = (text.match(/trk_[a-z0-9]+/i) || [])[0];
         const lead = await upsertLead(bot, from, String(b.name || "") || from.replace(/@.*/, ""), undefined, ref);
         if (!known) { await logMsg(lead, "lead", text || "(início)"); await onStart(bot, lead); }
-        else if (text) await onText(bot, lead, text);
+        else if (text) await inbound(bot, lead, text);
         await sb.from("bots").update({ last_seen: now, status: "ativo" }).eq("id", bot.id);
         return json({ ok: true, out: await claim(bot) });
       }

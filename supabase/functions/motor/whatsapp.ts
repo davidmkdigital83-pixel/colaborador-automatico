@@ -1,5 +1,5 @@
 // Webhook da Evolution API (WhatsApp não oficial): .../functions/v1/whatsapp?bot=<id>&s=<segredo>
-import { sb, getBot, upsertLead, onStart, onText, logMsg, json } from "./engine.ts";
+import { sb, getBot, upsertLead, onStart, inbound, logMsg, json } from "./engine.ts";
 
 export const handler = async (req: Request): Promise<Response> => {
   const url = new URL(req.url);
@@ -25,7 +25,7 @@ export const handler = async (req: Request): Promise<Response> => {
       const ref = (text.match(/trk_[a-z0-9]+/i) || [])[0];
       const lead = await upsertLead(bot, jid, d.pushName || jid.replace(/@.*/, ""), undefined, ref);
       if (!known) { await logMsg(lead, "lead", text || "(início)"); await onStart(bot, lead); }
-      else if (text) await onText(bot, lead, text);
+      else if (text) await inbound(bot, lead, text);
     }
   } catch (e) { console.error("whatsapp webhook", e); }
   return json({ ok: true });

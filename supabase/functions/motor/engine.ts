@@ -272,10 +272,22 @@ export async function onBump(bot: Bot, lead: Lead, yes: boolean, packId?: string
 
 // ---------------------------------------------------------------- Pix (Mercado Pago)
 export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[], s: any, opts: { recovery?: number } = {}) {
-  const item = products.find((x) => x.id === s.pending.productId);
-  const bumps = (s.pending.bumps || []).map((id: string) => products.find((p) => p.id === id)).filter(Boolean);
-  const base = Math.round(item.price_cents * (1 - (s.pending.discount || 0) / 100));
-  const total = base + bumps.reduce((t: number, b: any) => t + b.price_cents, 0);
+  const c = s.pending.custom as { items: string[]; amount: number; description?: string } | undefined;
+  const list = c ? c.items.map((id) => products.find((p) => p.id === id)).filter(Boolean) : [];
+  const item = c ? list[0] || null : products.find((x) => x.id === s.pending.productId);
+  const bumps = c ? [] : (s.pending.bumps || []).map((id: string) => products.find((p) => p.id === id)).filter(Boolean);
+  const base = c ? c.amount : Math.round(item.price_cents * (1 - (s.pending.discount || 0) / 100));
+  const total = c ? c.amount : base + bumps.reduce((t: number, b: any) => t + b.price_cents, 0);
+  const desc = c ? (c.description || list.map((p: any) => p.name).join(" + ") || "Pedido") : [item.name, ...bumps.map((b: any) => b.name)].join(" + ");
+  const listTotal = c ? list.reduce((t: number, p: any) => t + p.price_cents, 0) : 0;
+  // substitui um Pix anterior ainda não pago desta conversa
+  if (s.lastOrder) {
+    const { data: prev } = await sb.from("orders").select("id,status").eq("workspace_id", lead.workspace_id).eq("id", s.lastOrder).maybeSingle();
+    if (prev?.status === "pendente") {
+      await sb.from("orders").update({ status: "substituido" }).eq("workspace_id", lead.workspace_id).eq("id", prev.id);
+      await cancelJobs(lead.workspace_id, "recuperacao", "orderId", prev.id);
+    }
+  }
   const sec = await secrets(lead.workspace_id);
   if (!sec.mp_access_token) {
     await send(bot, lead, { text: "Estamos finalizando a configuração dos pagamentos. Um atendente vai te chamar em instantes 🙏" });
@@ -288,7 +300,7 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${sec.mp_access_token}`, "X-Idempotency-Key": orderId },
     body: JSON.stringify({
       transaction_amount: Math.max(1, total) / 100, payment_method_id: "pix",
-      description: [item.name, ...bumps.map((b: any) => b.name)].join(" + ").slice(0, 200),
+      description: desc.slice(0, 200),
       payer: { email: `cliente.${lead.id}@colaboradorautomatico.com.br`, first_name: (lead.name || "Cliente").split(" ")[0] },
       external_reference: orderId,
       notification_url: `${FN_URL}/mp-webhook?ws=${lead.workspace_id}`,
@@ -304,13 +316,16 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
     return;
   }
   await sb.from("orders").insert({
-    workspace_id: lead.workspace_id, id: orderId, lead_id: lead.id, agent_id: lead.agent_id, kind: item.kind, product_id: item.id, product_name: item.name,
+    workspace_id: lead.workspace_id, id: orderId, lead_id: lead.id, agent_id: lead.agent_id, kind: c ? (list.length === 1 ? item.kind : "custom") : item.kind,
+    product_id: item?.id || null, product_name: c ? desc.slice(0, 200) : item.name,
     amount_cents: base, bump_cents: total - base, fee_cents: 0, status: "pendente", via: s.pending.via || "direta", source: lead.source, link_id: lead.link_id,
-    recovered: !!opts.recovery, payment_id: String(pay.id), pix_code: td.qr_code, discount: s.pending.discount || 0, items: { bumps: bumps.map((b: any) => b.id) },
+    recovered: !!opts.recovery, payment_id: String(pay.id), pix_code: td.qr_code,
+    discount: c ? (listTotal ? Math.max(0, Math.round(100 - (c.amount / listTotal) * 100)) : 0) : s.pending.discount || 0,
+    items: c ? { custom: true, products: list.map((p: any) => p.id), description: c.description || null, list_cents: listTotal } : { bumps: bumps.map((b: any) => b.id) },
     created_at: new Date().toISOString(), origin: "bot",
   });
   s.lastOrder = orderId; await setSession(lead, s);
-  const resumo = `Seu pedido: **${item.name}**${bumps.length ? ` + ${bumps.map((b: any) => b.name).join(" + ")}` : ""}\nTotal: **${brl(total)}**\n\nPague com o Pix abaixo. O acesso é liberado assim que o pagamento cair ✅`;
+  const resumo = `Seu pedido: **${desc}**\nTotal: **${brl(total)}**${c && listTotal > total ? ` (de ~${brl(listTotal)}~)` : ""}\n\nPague com o Pix abaixo. Assim que o pagamento cair, a confirmação chega aqui ✅`;
   await send(bot, lead, { photoBase64: td.qr_code_base64, caption: resumo });
   await send(bot, lead, { text: `Pix copia e cola 👇\n\n${td.qr_code}` });
   if (!opts.recovery) {
@@ -338,17 +353,23 @@ export async function fulfill(ws: string, orderId: string) {
   // cancela recuperações pendentes deste lead
   await sb.from("jobs").update({ status: "cancelado" }).eq("workspace_id", ws).eq("kind", "recuperacao").eq("status", "pendente").in("payload->>orderId", [orderId]);
   if (!bot || !lead) return;
-  const item = products.find((p) => p.id === order.product_id);
-  const extras = ((order.items?.bumps || []) as string[]).map((id) => products.find((p) => p.id === id)).filter(Boolean);
+  const custom = !!order.items?.custom;
+  const bought = custom
+    ? ((order.items.products || []) as string[]).map((id) => products.find((p) => p.id === id)).filter(Boolean)
+    : [products.find((p) => p.id === order.product_id), ...((order.items?.bumps || []) as string[]).map((id) => products.find((p) => p.id === id))].filter(Boolean);
   let link = "";
-  if (item?.kind === "plan") link = await grantAccess(bot, lead, item, order);
-  const packs = [...(item?.kind === "pack" ? [item] : []), ...extras];
+  for (const pl of bought.filter((p: any) => p.kind === "plan")) { const l = await grantAccess(bot, lead, pl, order); if (l) link = link ? `${link}\n${l}` : l; }
+  const packs = bought.filter((p: any) => p.kind === "pack");
+  if (custom && !bought.length) {
+    await sb.from("conversations").update({ attention: true }).eq("workspace_id", ws).eq("lead_id", lead.id);
+    await logMsg(lead, "sistema", `Cobrança avulsa paga: ${order.product_name}. Entregue manualmente.`);
+  }
   for (const pk of packs) {
     const files = await mediaUrls(ws, pk.files || []);
     await send(bot, lead, { text: `📦 **${pk.name}**${pk.description ? `\n${pk.description}` : ""}`, media: files });
   }
   const pv = agent?.flow?.posvenda;
-  const offer = pv?.enabled !== false && pv?.offerPackId ? products.find((p) => p.id === pv.offerPackId && p.id !== order.product_id) : null;
+  const offer = pv?.enabled !== false && pv?.offerPackId ? products.find((p) => p.id === pv.offerPackId && !bought.some((b: any) => b.id === p.id)) : null;
   const text = pv?.enabled !== false && pv?.text ? fill(pv.text, lead, { link: link || "(o acesso foi enviado acima)" }) : `Pagamento confirmado ✅${link ? `\nSeu acesso: ${link}` : ""}`;
   await send(bot, lead, { text, buttons: offer ? [{ label: `${offer.name} — ${brl(offer.price_cents)}`, data: `p:${offer.id}:0` }] : [] });
   await logMsg(lead, "sistema", `Pagamento confirmado: ${order.product_name} (${brl(order.amount_cents + (order.bump_cents || 0))})`);
@@ -425,16 +446,69 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
     const next = (ai.samples as string[]).find((id) => !s.sent.includes(id));
     if (next) { s.sent.push(next); await setSession(lead, s); await send(bot, lead, { media: await mediaUrls(lead.workspace_id, [next]) }); }
   }
-  if (out.create_pix && allowed.some((p) => p.id === out.create_pix)) {
+  // reenviar o Pix que já foi gerado
+  if (out.resend_pix && s.lastOrder) {
+    const { data: o } = await sb.from("orders").select("status,pix_code,amount_cents,bump_cents").eq("workspace_id", lead.workspace_id).eq("id", s.lastOrder).maybeSingle();
     await send(bot, lead, { text: replies[last] });
-    return onProduct(bot, lead, out.create_pix, s.discount || 0, { via: "chat" });
+    if (o?.status === "pendente" && o.pix_code) return send(bot, lead, { text: `Pix copia e cola 👇\n\n${o.pix_code}` });
+    return;
+  }
+  // cobrança com o valor combinado na conversa (um produto, combo ou item avulso), sempre dentro dos limites
+  const ch = out.charge || (out.create_pix ? { items: [out.create_pix] } : null);
+  if (ch) {
+    const ids = (Array.isArray(ch.items) ? ch.items : []).map(String).filter((id: string) => allowed.some((p) => p.id === id));
+    const list = ids.map((id: string) => allowed.find((p) => p.id === id));
+    const listTotal = list.reduce((t: number, p: any) => t + p.price_cents, 0);
+    let amount = Math.round(Number(ch.amount || 0) * 100);
+    let ok = false;
+    if (list.length) {
+      const floor = Math.ceil(listTotal * (1 - maxDisc / 100));
+      if (!amount) amount = Math.round(listTotal * (1 - (s.discount || 0) / 100));
+      amount = Math.min(listTotal, Math.max(floor, amount)); // nunca abaixo do limite nem acima do preço cheio
+      ok = true;
+    } else if (ai.customCharges && amount && String(ch.description || "").trim()) {
+      const min = Math.round(Number(ai.customMin || 0) * 100), max = Math.round(Number(ai.customMax || 0) * 100);
+      ok = amount >= Math.max(100, min) && (!max || amount <= max);
+    }
+    if (ok) {
+      await send(bot, lead, { text: replies[last] });
+      await cancelJobs(lead.workspace_id, "lembrete", "leadId", lead.id);
+      await sb.from("leads").update({ saw_offer: true }).eq("workspace_id", lead.workspace_id).eq("id", lead.id);
+      s.pending = { custom: { items: ids, amount, description: String(ch.description || "").slice(0, 120) || undefined }, bumps: [], idx: 99, via: "chat" };
+      await setSession(lead, s);
+      return createPix(bot, lead, agent, products, s);
+    }
+    await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+    await logMsg(lead, "sistema", `A IA tentou cobrar fora das regras (${JSON.stringify(ch).slice(0, 200)}). Cobrança bloqueada.`);
   }
   return send(bot, lead, { text: replies[last], buttons: out.show_products ? productButtons(allowed, s.discount || 0) : [] });
 }
 
 // ---------------------------------------------------------------- texto livre
-export async function onText(bot: Bot, lead: Lead, text: string) {
+// Várias pessoas ao mesmo tempo: cada contato tem sua própria fila. Se a pessoa manda 3 mensagens seguidas,
+// o agente espera ela terminar, lê tudo junto e responde uma vez (sem respostas cruzadas ou duplicadas).
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export async function inbound(bot: Bot, lead: Lead, text: string) {
   await logMsg(lead, "lead", text);
+  await sb.from("lead_inbox").insert({ workspace_id: lead.workspace_id, lead_id: lead.id, text });
+  const pending = async () => (await sb.from("lead_inbox").select("id", { count: "exact", head: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false)).count || 0;
+  const started = Date.now();
+  while (Date.now() - started < 100_000) {
+    const { data: got } = await sb.rpc("try_lead_lock", { p_ws: lead.workspace_id, p_lead: lead.id, p_secs: 120 });
+    if (!got) { if (!(await pending())) return; await sleep(1500); continue; } // outro processo está respondendo este contato
+    try {
+      await sleep(2500); // espera a pessoa terminar de digitar
+      const { data: msgs } = await sb.from("lead_inbox").select("id,text").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false).order("id");
+      if (!msgs?.length) return;
+      await sb.from("lead_inbox").update({ done: true }).in("id", msgs.map((m) => m.id));
+      await onText(bot, lead, msgs.map((m) => m.text).join("\n"), true);
+    } catch (e) { console.error("inbound", e); }
+    finally { await sb.from("lead_locks").delete().eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id); }
+    if (!(await pending())) return;
+  }
+}
+export async function onText(bot: Bot, lead: Lead, text: string, logged = false) {
+  if (!logged) await logMsg(lead, "lead", text);
   const { data: conv } = await sb.from("conversations").select("handler").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).maybeSingle();
   if (conv?.handler === "humano") { await sb.from("conversations").update({ attention: true, updated_at: new Date().toISOString() }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id); return; }
   // WhatsApp: resposta numérica escolhe a opção

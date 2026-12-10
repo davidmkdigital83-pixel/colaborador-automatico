@@ -14,14 +14,28 @@ async function withMedia(out) {
   return out;
 }
 
+async function post(body, tries = 3) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch(FN, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      if (r.status >= 500 && i < tries - 1) { last = j; await new Promise((z) => setTimeout(z, 1500 * (i + 1))); continue; }
+      return { r, j };
+    } catch (e) { last = e; await new Promise((z) => setTimeout(z, 1500 * (i + 1))); }
+  }
+  throw last instanceof Error ? last : new Error('motor sem resposta');
+}
+
 async function call(body) {
   const c = await cfg();
   if (!c.token) return { error: 'sem código' };
   if (!c.enabled && body.op !== 'hello' && body.op !== 'ack') return { paused: true };
   try {
-    const r = await fetch(FN, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, token: c.token, keyword: c.keyword }) });
-    const j = await r.json().catch(() => ({}));
-    await chrome.storage.local.set({ last: { at: Date.now(), ok: r.ok, error: j.error || null, op: body.op } });
+    const { r, j } = await post({ ...body, token: c.token, keyword: c.keyword });
+    const extra = body.op === 'hello' && r.ok ? { number: String(body.me?.id || '').replace(/@.*/, '') } : {};
+    const prev = (await chrome.storage.local.get({ last: {} })).last || {};
+    await chrome.storage.local.set({ last: { ...prev, ...extra, at: Date.now(), ok: r.ok, error: j.error || null, op: body.op } });
     if (j.out) j.out = await withMedia(j.out);
     return j;
   } catch (e) {

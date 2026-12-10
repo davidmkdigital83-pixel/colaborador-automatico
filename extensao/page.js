@@ -5,8 +5,10 @@
   const wid = (x) => (x ? x._serialized || String(x) : '');
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const mine = new Map(); // "chat|texto" enviados pelo bot (para não confundir com resposta manual)
-  const mark = (chat, text) => { mine.set(chat + '|' + (text || '').trim(), Date.now()); for (const [k, t] of mine) if (Date.now() - t > 120000) mine.delete(k); };
-  const isMine = (chat, text) => mine.has(chat + '|' + (text || '').trim());
+  const key = (chat, text) => chat + '|' + String(text || '').trim().slice(0, 200);
+  const mark = (chat, text) => { mine.set(key(chat, text), Date.now()); for (const [k, t] of mine) if (Date.now() - t > 180000) mine.delete(k); };
+  const isMine = (chat, text) => mine.has(key(chat, text));
+  const PLACEHOLDER = { ptt: '(enviou um áudio)', audio: '(enviou um áudio)', image: '(enviou uma imagem)', video: '(enviou um vídeo)', document: '(enviou um arquivo)', sticker: '(enviou uma figurinha)', location: '(enviou uma localização)', vcard: '(enviou um contato)' };
   let started = false;
 
   async function hello() {
@@ -28,8 +30,11 @@
         const fromMe = !!msg.id?.fromMe;
         const chat = wid(msg.id?.remote) || wid(fromMe ? msg.to : msg.from);
         if (!chat || chat.endsWith('@g.us') || chat.includes('broadcast') || chat.endsWith('@newsletter')) return;
-        const text = msg.type === 'chat' ? msg.body || '' : msg.caption || '';
-        if (fromMe) { if (!isMine(chat, text) && text) out('mine', { chat, text }); return; }
+        if (['e2e_notification', 'notification_template', 'gp2', 'call_log', 'protocol', 'ciphertext', 'revoked'].includes(msg.type)) return;
+        let text = msg.type === 'chat' ? msg.body || '' : msg.caption || '';
+        if (fromMe) { if (text && !isMine(chat, text)) out('mine', { chat, text }); return; }
+        if (!text) text = PLACEHOLDER[msg.type] || '';
+        if (!text) return;
         out('msg', { from: chat, name: msg.notifyName || msg.senderObj?.pushname || msg.senderObj?.name || '', text, type: msg.type });
       } catch (e) { out('log', 'evento: ' + e.message); }
     });
@@ -37,11 +42,23 @@
     out('ready', {});
   }
 
+  // Envio em fila única: uma mensagem por vez, na ordem, com "digitando…" e ritmo de pessoa
+  let queue = Promise.resolve();
+  function enqueue(items) { queue = queue.then(() => sendItems(items)).catch((e) => out('log', 'fila: ' + e.message)); }
+
+  async function typing(chat, text) {
+    const ms = Math.min(6000, 900 + String(text || '').length * 35);
+    try { await WPP.chat.markIsComposing(chat, ms); } catch (e) {}
+    await sleep(ms);
+  }
+
   async function sendItems(items) {
     const results = [];
     for (const it of items || []) {
       const chat = it.chat_id; const p = it.payload || {};
       try {
+        try { await WPP.chat.markIsRead(chat); } catch (e) {}
+        if (p.text && !p.photoBase64) { await typing(chat, p.text); }
         if (p.photoBase64) {
           mark(chat, p.caption || '');
           await WPP.chat.sendFileMessage(chat, 'data:image/png;base64,' + p.photoBase64, { type: 'image', caption: p.caption || undefined, createChat: true });
@@ -59,7 +76,7 @@
         }
         results.push({ id: it.id, ok: true });
       } catch (e) { results.push({ id: it.id, ok: false, error: String(e?.message || e) }); }
-      await sleep(1500 + Math.random() * 1500); // ritmo humano, reduz risco de bloqueio
+      await sleep(700 + Math.random() * 900);
     }
     out('acks', results);
   }
@@ -67,12 +84,12 @@
   window.addEventListener('message', (ev) => {
     const d = ev.data;
     if (ev.source !== window || !d || !d[TAG] || d.dir !== 'toPage') return;
-    if (d.type === 'send') sendItems(d.data);
+    if (d.type === 'send') enqueue(d.data);
     if (d.type === 'hello') hello();
   });
 
   (async () => {
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 1800; i++) {
       if (window.WPP && WPP.isFullReady && WPP.conn?.isAuthenticated?.()) return start();
       await sleep(2000);
     }

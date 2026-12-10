@@ -1,5 +1,5 @@
 // Webhook do Telegram: https://<projeto>.supabase.co/functions/v1/telegram?bot=<id>
-import { sb, getBot, upsertLead, onStart, onText, onData, tgCall, logMsg, json } from "./engine.ts";
+import { sb, getBot, upsertLead, onStart, inbound, onData, tgCall, logMsg, json } from "./engine.ts";
 
 export const handler = async (req: Request): Promise<Response> => {
   const url = new URL(req.url);
@@ -38,7 +38,7 @@ export const handler = async (req: Request): Promise<Response> => {
       if (text.startsWith("/start")) {
         await logMsg(lead, "lead", "/start");
         await onStart(bot, lead);
-      } else if (text) await onText(bot, lead, text);
+      } else if (text) await inbound(bot, lead, text);
     }
   } catch (e) { console.error("telegram webhook", e); }
   return json({ ok: true }); // sempre 200 para o Telegram não reenviar

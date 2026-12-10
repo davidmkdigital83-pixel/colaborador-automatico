@@ -6,7 +6,7 @@ async function load() {
   if (!c.token) { st.innerHTML = 'Cole o código gerado em <b>Minhas Contas → WhatsApp direto</b>.'; return; }
   if (!l) { st.textContent = 'Abra web.whatsapp.com e aguarde alguns segundos…'; return; }
   const ago = Math.round((Date.now() - l.at) / 1000);
-  st.innerHTML = l.ok ? `<span class="ok">● Conectado</span> <span class="muted">— último contato há ${ago}s</span>` : `<span class="bad">● ${l.error || 'Erro'}</span>`;
+  st.innerHTML = l.ok ? `<span class="ok">● Conectado${l.number ? ' · +' + l.number : ''}</span><br><span class="muted">Último contato com o motor há ${ago}s</span>` : `<span class="bad">● ${l.error || 'Erro'}</span>`;
 }
 $('save').onclick = async () => {
   await chrome.storage.local.set({ token: $('token').value.trim(), keyword: $('keyword').value.trim(), enabled: $('enabled').checked });

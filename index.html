@@ -716,6 +716,9 @@ function stageEditor(a){
     <div class="sep"></div><h3>Poder de negociação</h3><p class="muted small">Até quanto a IA pode dar de desconto sozinha.</p>
     <div class="row" style="margin:8px 0 12px"><input type="range" min="0" max="50" value="${ia.maxDiscount}" style="flex:1;accent-color:var(--gold)" oninput="this.nextElementSibling.textContent=this.value+'%'" onchange="setF('ia.maxDiscount',+this.value,true)"><b style="width:44px;text-align:right">${ia.maxDiscount}%</b></div>
     <div class="grid g3" style="gap:8px">${radio('negStyle','nunca','Não dar desconto','Segura o preço cheio sempre.')}${radio('negStyle','negociar','Negociar (recomendado)','Começa cheio e cede aos poucos se a pessoa resistir.')}${radio('negStyle','flexivel','Flexível','Cede o desconto mais fácil quando pedem.')}</div>
+    <div class="banner blue" style="margin-top:12px"><span>💸 A IA gera o Pix com o valor combinado na conversa (produto único, combo de vários produtos ou preço negociado). Ela nunca cobra abaixo do desconto máximo nem acima do preço cheio.</span></div>
+    ${tog('customCharges','Cobranças fora do catálogo','Permite cobrar serviços ou itens avulsos descritos na base de conhecimento (ex.: consultoria extra, taxa de entrega). A entrega desses itens é manual e a conversa fica marcada para você.')}
+    ${ia.customCharges?`<div class="grid g2" style="gap:10px"><div class="field"><label class="f">Valor mínimo (R$)</label><input class="inp" type="number" min="1" step="0.01" value="${ia.customMin||''}" placeholder="10,00" onchange="setF('ia.customMin',+this.value)"></div><div class="field"><label class="f">Valor máximo (R$)</label><input class="inp" type="number" min="1" step="0.01" value="${ia.customMax||''}" placeholder="2000,00" onchange="setF('ia.customMax',+this.value)"></div></div>`:''}
     <div class="sep"></div><div class="field"><label class="f">Base de conhecimento <span class="dim">(${(ia.kb||'').length}/2000)</span></label><textarea class="inp" maxlength="2000" oninput="setF('ia.kb',this.value)" placeholder="Benefícios, entregáveis, garantia, bônus, para quem é e para quem não é.">${esc(ia.kb)}</textarea><div class="hint">Quanto mais contexto, mais natural e convincente a IA fica.</div></div>
     <h3>Regras de segurança</h3>${tog('safeHuman','Passar para um humano quando pedirem','A conversa vai para Conversas com o aviso "precisa de atenção".')}${tog('safeNoFree','Nunca enviar conteúdo pago de graça','A IA só libera o material depois do pagamento confirmado.')}${tog('safeNoInvent','Não prometer o que não existe','A IA fala só do que está na base de conhecimento.')}
     <p class="hint" style="margin-top:8px">Use <b>Testar conversa</b> para ver a IA negociando com essas regras.</p>`}
@@ -863,7 +866,14 @@ async function simAiReal(a){const s=UI.simulate;
     r.replies.forEach((t,i)=>s.msgs.push({from:'bot',text:t,t:Date.now(),buttons:i===r.replies.length-1&&r.show_products?allowed:undefined}));
     if(r.stage)s.msgs.push({sys:true,text:'IA real · etapa: '+r.stage+(s.discount?` · desconto ${s.discount}%`:''),t:Date.now()});
     if(r.handoff)s.msgs.push({sys:true,text:'🙋 A IA chamou a equipe (no atendimento real, a conversa vai para Conversas)',t:Date.now()});
-    if(r.create_pix){const item=[...a.plans,...a.packs].find(p=>p.id===r.create_pix);if(item){s.pendingOrder={item,bumps:[],bumpIdx:99};simRender();return simPix()}}
+    const ch=r.charge||(r.create_pix?{items:[r.create_pix]}:null);
+    if(ch){const all=[...a.plans.filter(p=>a.ia.allowPlans.includes(p.id)),...a.packs.filter(p=>a.ia.allowPacks.includes(p.id))];const list=(ch.items||[]).map(id=>all.find(p=>p.id===id)).filter(Boolean);
+      const listTotal=list.reduce((t,p)=>t+p.price,0);const maxD=a.ia.negStyle==='nunca'?0:+a.ia.maxDiscount||0;let amt=Math.round((+ch.amount||0)*100);let blocked=false;
+      if(list.length){const floor=Math.ceil(listTotal*(1-maxD/100));if(!amt)amt=Math.round(listTotal*(1-(s.discount||0)/100));const adj=Math.min(listTotal,Math.max(floor,amt));if(adj!==amt)s.msgs.push({sys:true,text:`Valor ajustado para a regra: ${brl(amt)} → ${brl(adj)}`,t:Date.now()});amt=adj}
+      else if(!(a.ia.customCharges&&amt&&ch.description&&amt>=Math.max(100,(+a.ia.customMin||0)*100)&&(!a.ia.customMax||amt<=a.ia.customMax*100)))blocked=true;
+      if(blocked)s.msgs.push({sys:true,text:'⛔ Cobrança bloqueada: fora das regras deste agente',t:Date.now()});
+      else{const desc=ch.description||list.map(p=>p.name).join(' + ');s.msgs.push({from:'bot',text:`Seu pedido: **${desc}**\nTotal: **${brl(amt)}**${listTotal>amt?` (de ~${brl(listTotal)}~)`:''}\n\nPague com o Pix abaixo. Assim que o pagamento cair, a confirmação chega aqui ✅`,t:Date.now()});s.msgs.push({pix:uid('pix'),amount:amt,t:Date.now()})}}
+    if(r.resend_pix)s.msgs.push({sys:true,text:'↻ A IA reenviou o Pix copia e cola',t:Date.now()});
     simRender()}
   catch(e){s.msgs=s.msgs.filter(m=>!m.typing);s.msgs.push({sys:true,text:'Erro na IA: '+e.message,t:Date.now()});simRender()}}
 // Motor de IA local (no sistema real, chama o modelo de IA com o "cérebro" do agente)
@@ -1249,7 +1259,7 @@ function ensure(){ // completa dados antigos salvos no navegador
     const ia=a.ia;ia.tone ||= 'Amigável';if(!['Amigável','Provocante','Ousado','Profissional'].includes(ia.tone))ia.tone='Amigável';
     ia.first ??= 'Oi {primeiro_nome}! 👋 Que bom te ver aqui. Posso te mostrar como funciona?';ia.objective ||= 'converter';ia.followup ??= true;ia.samples ||= [];
     ia.allowPlans ||= a.plans.map(p=>p.id);ia.allowPacks ||= a.packs.map(p=>p.id);ia.maxDiscount ??= 15;ia.negStyle ||= 'negociar';
-    ia.kb ??= ia.product||'';ia.name ??= '';ia.role ??= '';ia.company ??= '';ia.mission ??= '';ia.goals ??= '';ia.steps ??= '';ia.rules ??= '';ia.limits ??= '';ia.safeHuman ??= true;ia.safeNoFree ??= true;ia.safeNoInvent ??= true;
+    ia.kb ??= ia.product||'';ia.name ??= '';ia.role ??= '';ia.company ??= '';ia.mission ??= '';ia.goals ??= '';ia.steps ??= '';ia.rules ??= '';ia.limits ??= '';ia.customCharges ??= false;ia.customMin ??= 0;ia.customMax ??= 0;ia.safeHuman ??= true;ia.safeNoFree ??= true;ia.safeNoInvent ??= true;
     const f=a.flow;f.lembrete.after ||= 'parar';f.lembrete.sends.forEach((s,i)=>s.discount ??= i*5);f.bump.trigger ||= 'qualquer';f.recuperacao.window ??= 30});
   S.posts.forEach(p=>{p.kind ||= 'midia';p.poll ||= ['',''];p.recur ||= null});
 

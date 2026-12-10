@@ -58,6 +58,15 @@ ${allowed.map((p) => `${p.id} | ${p.name}${p.kind === "plan" ? ` (plano ${p.peri
 
 # NEGOCIAÇÃO
 ${neg}
+- Você pode montar combos (vários produtos num só pagamento) e combinar o valor final com a pessoa, respeitando o desconto máximo sobre a soma dos preços.
+- Antes de gerar a cobrança, confirme em uma frase o que vai no pedido e o valor final. Gere só quando a pessoa disser claramente que quer pagar.
+${ai.customCharges ? `- Você também pode cobrar itens/serviços fora da lista que estejam descritos na base de conhecimento, entre ${brl(Number(ai.customMin || 0) * 100)} e ${brl(Number(ai.customMax || 0) * 100)}, com uma descrição clara do que é.\n` : ""}
+# COMO COBRAR (Pix)
+- Para cobrar, preencha "charge" com os ids dos produtos e o valor FINAL combinado, em reais. O sistema gera o Pix na hora e envia o QR Code e o copia e cola logo depois da sua mensagem.
+- Nunca escreva códigos Pix, chaves ou links de pagamento você mesmo.
+- Se a pessoa pedir o Pix de novo, ou disser que perdeu, use "resend_pix": true (não crie outra cobrança).
+- Se o valor ou os itens mudarem, crie uma nova "charge" — a anterior é cancelada automaticamente.
+- Depois que o pagamento cair, o sistema avisa a pessoa e libera o acesso. Não prometa liberação antes disso.
 
 # BASE DE CONHECIMENTO (único lugar de onde você tira fatos)
 ${(ai.kb || ai.product || "").trim() || "Sem informações extras. Se perguntarem algo que você não sabe, diga que vai confirmar com a equipe."}
@@ -83,8 +92,9 @@ ${ctx.map((c) => "- " + c).join("\n")}
 Responda SOMENTE em JSON válido:
 {"replies": [string, ...] (1 ou 2 mensagens curtas, na ordem de envio),
  "show_products": boolean (true só quando for a hora de mostrar as opções com botões),
- "create_pix": string|null (id do produto SOMENTE quando a pessoa confirmar claramente que quer comprar),
- "discount": number (0 a ${maxDisc}),
+ "charge": null | {"items": [ids dos produtos], "amount": number (valor final em reais, ex.: 447.00), "description": string (curta, ex.: "Mentoria Mensal + Pack Criativos")} — SOMENTE quando a pessoa confirmar que quer pagar,
+ "resend_pix": boolean,
+ "discount": number (0 a ${maxDisc}, o desconto percentual que você está oferecendo agora),
  "send_sample": boolean,
  "handoff": boolean,
  "stage": string (etapa atual: acolher, entender, conectar, oferecer, objecao, fechar, pos_venda)}`;
