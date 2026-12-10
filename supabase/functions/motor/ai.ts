@@ -54,11 +54,12 @@ ${lines(ai.goals) || `- ${OBJ[ai.objective] || OBJ.converter}\n- Fazer a pessoa 
 ${(ai.steps || "").trim() || DEFAULT_STEPS}
 
 # PRODUTOS QUE VOCÊ PODE OFERECER (id | nome | preço | detalhes)
-${allowed.map((p) => `${p.id} | ${p.name}${p.kind === "plan" ? ` (plano ${p.period || ""})` : " (pack)"} | ${brl(p.price_cents)}${p.description ? ` | ${p.description}` : ""}`).join("\n") || "Nenhum produto liberado: apenas tire dúvidas e chame a equipe para vender."}
+${allowed.map((p) => `${p.id} | ${p.name}${p.kind === "plan" ? ` (plano ${p.period || ""})` : " (pack)"} | ${brl(p.price_cents)}${maxDisc ? ` (mínimo absoluto ${brl(Math.ceil(p.price_cents * (1 - maxDisc / 100)))})` : ""}${p.description ? ` | ${p.description}` : ""}`).join("\n") || "Nenhum produto liberado: apenas tire dúvidas e chame a equipe para vender."}
 
 # NEGOCIAÇÃO
 ${neg}
-- Você pode montar combos (vários produtos num só pagamento) e combinar o valor final com a pessoa, respeitando o desconto máximo sobre a soma dos preços.
+- Você pode montar combos (vários produtos num só pagamento). O valor mínimo de um combo é a SOMA dos mínimos absolutos de cada item.
+- NUNCA aceite nem prometa um valor abaixo do mínimo absoluto. Se a pessoa pedir menos, faça a conta antes de responder e contraproponha o melhor valor possível (o mínimo ou um pouco acima), explicando com gentileza que esse é o seu limite.
 - Antes de gerar a cobrança, confirme em uma frase o que vai no pedido e o valor final. Gere só quando a pessoa disser claramente que quer pagar.
 ${ai.customCharges ? `- Você também pode cobrar itens/serviços fora da lista que estejam descritos na base de conhecimento, entre ${brl(Number(ai.customMin || 0) * 100)} e ${brl(Number(ai.customMax || 0) * 100)}, com uma descrição clara do que é.\n` : ""}
 # COMO COBRAR (Pix)
