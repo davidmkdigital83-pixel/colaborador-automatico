@@ -1,5 +1,6 @@
 // Ações do painel que precisam do servidor (exigem login do cliente)
-import { sb, json, CORS, FN_URL, getBot, tgCall, evo, send, secrets, userWorkspace, Lead } from "./engine.ts";
+import { sb, json, CORS, FN_URL, getBot, tgCall, evo, send, secrets, userWorkspace, getAgent, Lead } from "./engine.ts";
+import { buildSystemPrompt, callModel } from "./ai.ts";
 
 export const handler = async (req: Request): Promise<Response> => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -112,6 +113,18 @@ export const handler = async (req: Request): Promise<Response> => {
         if (!bot) return json({ error: "Bot desconectado." }, 400);
         await send(bot, lead as Lead, { text: String(p.text || "").slice(0, 4000) }, "humano");
         return json({ ok: true });
+      }
+      // ---------- Testar o agente de IA com o modelo de verdade (nada é enviado ao cliente)
+      case "ai_test": {
+        const sec = await secrets(ws);
+        if (!sec.openai_key) return json({ error: "Configure a chave da OpenAI em Integrações." }, 400);
+        const { agent, products } = await getAgent(ws, String(p.agentId || ""));
+        if (!agent) return json({ error: "Agente ainda não sincronizado. Aguarde alguns segundos e tente de novo." }, 404);
+        const hist = (Array.isArray(p.history) ? p.history : []).slice(-20).map((m: any) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 2000) }));
+        const sys = buildSystemPrompt(agent, products, { name: p.leadName || "Ana Souza", source: "teste" }, p.channel === "telegram" ? "Telegram" : "WhatsApp", ["Esta é uma conversa de teste do dono do agente."]);
+        const r = await callModel(sec.openai_key, sec.openai_model, sys, hist);
+        if (!r.ok) return json({ error: "A OpenAI não respondeu: " + (r.error || r.status) }, 502);
+        return json({ replies: r.replies, show_products: !!r.out.show_products, create_pix: r.out.create_pix || null, discount: Number(r.out.discount || 0), handoff: !!r.out.handoff, stage: r.out.stage || null });
       }
       // ---------- Testar chaves
       case "test_keys": {

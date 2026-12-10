@@ -3,6 +3,7 @@
 // Roda nas Edge Functions do Supabase com a chave de serviço (nunca no navegador)
 // =====================================================================
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
+import { buildSystemPrompt, callModel } from "./ai.ts";
 
 export const SB_URL = Deno.env.get("SUPABASE_URL")!;
 export const FN_URL = `${SB_URL}/functions/v1/motor`;
@@ -381,6 +382,13 @@ async function grantAccess(bot: Bot, lead: Lead, plan: any, order: any) {
 }
 
 // ---------------------------------------------------------------- IA (OpenAI)
+export async function leadContext(lead: Lead) {
+  const { data: ords } = await sb.from("orders").select("product_name,status,amount_cents,created_at").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).order("created_at", { ascending: false }).limit(5);
+  const ctx: string[] = [];
+  for (const o of ords || []) ctx.push(`Pedido ${o.product_name} (${brl(o.amount_cents)}): ${o.status === "pago" ? "PAGO — já é cliente" : o.status === "pendente" ? "Pix gerado e ainda não pago" : o.status}`);
+  if (!ctx.length) ctx.push("Ainda não comprou nada.");
+  return ctx;
+}
 export async function onAiText(bot: Bot, lead: Lead, text: string) {
   const { agent, products } = await getAgent(bot.workspace_id, bot.agent_id);
   const sec = await secrets(lead.workspace_id);
@@ -390,36 +398,27 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
     return send(bot, lead, { text: "Recebi sua mensagem! Já já um atendente te responde 🙂", buttons: productButtons(products) });
   }
   const s = await getSession(lead);
-  s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-14);
+  s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-20);
   const allowed = products.filter((p) => (p.kind === "plan" ? (ai.allowPlans || [p.id]).includes(p.id) : (ai.allowPacks || [p.id]).includes(p.id)));
   const maxDisc = ai.negStyle === "nunca" ? 0 : Number(ai.maxDiscount || 0);
-  const objetivo = { converter: "Foco total em fechar a compra.", qualificar: "Entenda a necessidade da pessoa antes de oferecer.", duvidas: "Tire dúvidas e só ofereça se fizer sentido." }[ai.objective as string] || "Fechar a venda.";
-  const sys = `Você é o atendente de vendas de "${agent?.name}" conversando pelo ${bot.platform === "telegram" ? "Telegram" : "WhatsApp"} com ${lead.name}.
-Persona: ${ai.persona || "simpático e direto"}. Tom de voz: ${ai.tone || "Amigável"}. Objetivo: ${objetivo}
-Base de conhecimento (use só isso como fato): ${ai.kb || ai.product || "—"}
-Produtos que você pode oferecer (id | nome | preço):
-${allowed.map((p) => `${p.id} | ${p.name}${p.kind === "plan" ? ` (${p.period})` : " (pack)"} | ${brl(p.price_cents)}${p.description ? ` | ${p.description}` : ""}`).join("\n") || "nenhum"}
-Negociação: desconto máximo ${maxDisc}%. Estilo: ${ai.negStyle === "flexivel" ? "ceda o desconto com facilidade quando pedirem" : ai.negStyle === "nunca" ? "nunca dê desconto" : "comece no preço cheio e ceda aos poucos só se a pessoa resistir"}.
-Regras: respostas curtas (até 3 frases), em português do Brasil, sem inventar preços, prazos ou garantias que não estejam na base.${ai.safeHuman !== false ? " Se pedirem um humano, marque handoff." : ""}${ai.safeNoInvent !== false ? " Não prometa nada que não esteja na base de conhecimento." : ""}
-Responda SOMENTE em JSON: {"reply": string, "show_products": boolean, "create_pix": string|null (id do produto quando a pessoa confirmar a compra), "discount": number (0 a ${maxDisc}), "send_sample": boolean, "handoff": boolean}`;
-  const r = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${sec.openai_key}` },
-    body: JSON.stringify({ model: sec.openai_model || "gpt-4o-mini", temperature: 0.6, response_format: { type: "json_object" }, messages: [{ role: "system", content: sys }, ...s.hist] }),
-  });
-  const j = await r.json();
-  let out: any = {};
-  try { out = JSON.parse(j?.choices?.[0]?.message?.content || "{}"); } catch { /* */ }
-  if (!r.ok || !out.reply) {
-    console.error("openai", r.status, JSON.stringify(j).slice(0, 300));
+  const sys = buildSystemPrompt(agent, products, lead, bot.platform === "telegram" ? "Telegram" : "WhatsApp", await leadContext(lead));
+  const res = await callModel(sec.openai_key, sec.openai_model, sys, s.hist);
+  if (!res.ok) {
+    console.error("openai", res.status, res.error);
+    await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
     return send(bot, lead, { text: "Só um instante que já te respondo 🙏" });
   }
+  const out = res.out; const replies = res.replies;
   const disc = Math.max(0, Math.min(maxDisc, Number(out.discount || 0)));
   if (disc > (s.discount || 0)) s.discount = disc;
-  s.hist.push({ role: "assistant", content: out.reply });
+  s.stage = out.stage || s.stage;
+  s.hist.push({ role: "assistant", content: replies.join("\n") });
   await setSession(lead, s);
+  const last = replies.length - 1;
+  for (let i = 0; i < last; i++) { await send(bot, lead, { text: replies[i] }); }
   if (out.handoff && ai.safeHuman !== false) {
     await sb.from("conversations").update({ handler: "humano", attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-    return send(bot, lead, { text: out.reply });
+    return send(bot, lead, { text: replies[last] });
   }
   if (out.send_sample && ai.samples?.length) {
     s.sent = s.sent || [];
@@ -427,10 +426,10 @@ Responda SOMENTE em JSON: {"reply": string, "show_products": boolean, "create_pi
     if (next) { s.sent.push(next); await setSession(lead, s); await send(bot, lead, { media: await mediaUrls(lead.workspace_id, [next]) }); }
   }
   if (out.create_pix && allowed.some((p) => p.id === out.create_pix)) {
-    await send(bot, lead, { text: out.reply });
+    await send(bot, lead, { text: replies[last] });
     return onProduct(bot, lead, out.create_pix, s.discount || 0, { via: "chat" });
   }
-  return send(bot, lead, { text: out.reply, buttons: out.show_products ? productButtons(allowed, s.discount || 0) : [] });
+  return send(bot, lead, { text: replies[last], buttons: out.show_products ? productButtons(allowed, s.discount || 0) : [] });
 }
 
 // ---------------------------------------------------------------- texto livre

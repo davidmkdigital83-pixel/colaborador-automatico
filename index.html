@@ -228,7 +228,7 @@ pre.code .c{color:var(--dim)}
     <header class="top">
       <div class="crumb" id="crumb"></div>
       <div class="user">
-        <span id="cloud"><i></i><span>Salvo</span></span><button class="btn ghost sm" onclick="openDemoMenu()" title="Dados de demonstração">⚙︎ Dados</button>
+        <span id="cloud"><i></i><span>Salvo</span></span>
         <button class="btn ghost sm" onclick="go('notificacoes')" title="Notificações">🔔 <span id="ncount" class="badge gold" style="padding:0 6px">0</span></button>
         <div class="av" id="uav">DG</div>
         <div><b id="uname" style="font-size:13px">—</b><small id="umail">Operador</small></div><button class="btn ghost sm" onclick="logout()" title="Sair">Sair</button>
@@ -331,97 +331,6 @@ function blank(){return{
 }}
 function save(){try{localStorage.setItem(KEY+':'+(CLOUD.user?.id||'anon'),JSON.stringify({...S,orders:S.orders.filter(o=>!o._bot),leads:S.leads.filter(l=>!l._bot)}))}catch(e){} cloudSave()}
 
-// ---------- dados de demonstração ----------
-function seedDemo(){
-  const keepUser=S&&S.user?{...S.user}:null;
-  S=blank();if(keepUser)S.user=keepUser;
-  const now=Date.now();
-  const acc={id:uid('acc'),type:'telegram',label:'Conta principal',phone:'+55 11 9****-5926',status:'ok',created:now-40*DAY};
-  const accW={id:uid('acc'),type:'whatsapp',label:'WhatsApp D10',phone:'+55 74 9****-1020',status:'ok',created:now-20*DAY};
-  S.accounts=[acc,accW];
-  const ch1={id:uid('ch'),name:'Mentoria Tráfego — VIP',type:'telegram',members:184,accountId:acc.id,status:'ativo'};
-  const ch2={id:uid('ch'),name:'Comunidade Posicionamento',type:'telegram',members:96,accountId:acc.id,status:'ativo'};
-  const ch3={id:uid('ch'),name:'Grupo Clientes Óticas',type:'whatsapp',members:42,accountId:accW.id,status:'ativo'};
-  S.channels=[ch1,ch2,ch3];
-  const mkAgent=(o)=>Object.assign({id:uid('ag'),status:'ativo',created:now-30*DAY,platform:'telegram',mode:'roteiro',
-    flow:defaultFlow(),ia:defaultIA(),plans:[],packs:[],affiliate:{open:false,commission:30,approval:'manual'}},o);
-  const a1=mkAgent({name:'Mentoria Tráfego Pago',username:'d10mentoria_bot',accountId:acc.id,mode:'ia',
-    plans:[{id:uid('pl'),name:'Mensal',period:'month',price:9700,channelId:ch1.id},{id:uid('pl'),name:'Trimestral',period:'quarter',price:24700,channelId:ch1.id},{id:uid('pl'),name:'Vitalício',period:'lifetime',price:49700,channelId:ch1.id}],
-    packs:[{id:uid('pk'),name:'Pack 30 criativos validados',price:4700},{id:uid('pk'),name:'Planilha de métricas Meta Ads',price:1900}]});
-  a1.ia.product='Mentoria de tráfego pago da D10: aulas, acompanhamento semanal e comunidade VIP no Telegram.';
-  const a2=mkAgent({name:'Comunidade Posicionamento',username:'d10posicionamento_bot',accountId:acc.id,
-    plans:[{id:uid('pl'),name:'Mensal',period:'month',price:4700,channelId:ch2.id},{id:uid('pl'),name:'Anual',period:'year',price:39700,channelId:ch2.id}],
-    packs:[{id:uid('pk'),name:'Pack 100 ganchos',price:2700}]});
-  const a3=mkAgent({name:'Atendimento Óticas',username:'5574991001020',accountId:accW.id,platform:'whatsapp',status:'pausado',
-    plans:[{id:uid('pl'),name:'Consulta + armação',period:'once',price:19900,channelId:ch3.id}]});
-  S.agents=[a1,a2,a3];
-  [a1,a2,a3].forEach(a=>a.flow.abertura.buttons=a.plans.map(p=>({id:uid('b'),type:'plan',ref:p.id,label:p.name+' — '+brl(p.price)})));
-  a1.flow.bump.offers=[{id:uid('ob'),packId:a1.packs[0].id,text:'Leva junto o **Pack 30 criativos** por R$ 47?'}];
-  // leads, pedidos, conversas
-  const names=['Ana Souza','Bruno Lima','Carla Mendes','Diego Rocha','Elaine Costa','Fábio Nunes','Gabi Ramos','Hugo Alves','Iara Santos','João Pedro','Karen Dias','Leo Martins','Marta Silva','Nina Prado','Otávio Reis','Paula Melo','Rafa Gomes','Sara Lopes','Tiago Brito','Vera Cruz'];
-  const sources=['meta','meta','meta','tiktok','google','organic','organic'];
-  S.links=[
-    {id:uid('lk'),name:'Reels — Gancho "R$ 1 mil/dia"',agentId:a1.id,source:'meta',code:'trk_'+uid('').slice(1,7),spend:85000,created:now-25*DAY},
-    {id:uid('lk'),name:'Story — Prova social',agentId:a1.id,source:'meta',code:'trk_'+uid('').slice(1,7),spend:42000,created:now-20*DAY},
-    {id:uid('lk'),name:'TikTok — Bastidores',agentId:a2.id,source:'tiktok',code:'trk_'+uid('').slice(1,7),spend:30000,created:now-18*DAY},
-    {id:uid('lk'),name:'Bio do Instagram',agentId:a2.id,source:'organic',code:'trk_'+uid('').slice(1,7),spend:0,created:now-30*DAY}
-  ];
-  for(let i=0;i<260;i++){
-    const ag=[a1,a1,a1,a2,a2,a3][i%6];
-    const lk=S.links.filter(l=>l.agentId===ag.id);
-    const link=lk.length?lk[i%lk.length]:null;
-    const t=now-Math.floor(Math.random()*30*DAY);
-    const lead={id:uid('ld'),name:names[i%names.length]+(i>19?' '+(i%7+1):''),agentId:ag.id,linkId:link?.id||null,source:link?.source||sources[i%sources.length],started:t,clicked:true,sawOffer:Math.random()<.72};
-    S.leads.push(lead);
-    if(lead.sawOffer&&Math.random()<.55){
-      const isPack=Math.random()<.25&&ag.packs.length;
-      const item=isPack?ag.packs[i%ag.packs.length]:ag.plans[i%ag.plans.length];
-      const paid=Math.random()<.68;const recovered=paid&&Math.random()<.22;
-      const bump=paid&&!isPack&&ag.flow.bump.offers.length&&Math.random()<.3?ag.packs[0].price:0;
-      S.orders.push({id:uid('or'),leadId:lead.id,agentId:ag.id,kind:isPack?'pack':'plan',itemId:item.id,itemName:item.name,amount:item.price,bump,status:paid?'pago':'pendente',recovered,fromMailing:paid&&Math.random()<.1,created:t+60000,source:lead.source,linkId:lead.linkId,affiliateId:null});
-    }
-  }
-  // conversas ao vivo
-  const sample=[
-    ['Oi, quero entender como funciona a mentoria','in'],['Oi {primeiro_nome}! Bora lá 👇 A mentoria tem aulas gravadas, encontro ao vivo toda semana e a comunidade VIP. Você já roda anúncio hoje ou tá começando do zero?','out'],['Tô começando, nunca anunciei','in'],['Perfeito, a maioria dos alunos começou assim. No plano mensal você já entra hoje e assiste o módulo 1 (estrutura da conta). Quer que eu gere o Pix do Mensal (R$ 97)?','out']
-  ];
-  S.convos=names.slice(0,9).map((n,i)=>({id:uid('cv'),leadName:n,agentId:[a1,a2,a1,a3,a1,a2,a1,a1,a2][i].id,handler:['ia','ia','voce','ia','ninguem','ia','ia','voce','ia'][i],attention:i===4||i===7,updated:now-i*17*60000,
-    msgs:sample.map((m,j)=>({from:m[1]==='in'?'lead':(i===2&&j===3?'voce':'bot'),text:fillVars(m[0],{name:n}),t:now-i*17*60000-(4-j)*60000}))}));
-  // galeria
-  S.folders=[{id:uid('fd'),name:'Criativos'},{id:uid('fd'),name:'Provas sociais'}];
-  const sw=(c1,c2,txt)=>'data:image/svg+xml;utf8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="220"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs><rect width="300" height="220" fill="url(#g)"/><text x="150" y="118" font-family="Arial" font-weight="700" font-size="22" fill="#111" text-anchor="middle">${txt}</text></svg>`);
-  S.media=[
-    {id:uid('md'),name:'capa-mentoria.png',type:'foto',size:184000,src:sw('#E3B341','#B8862A','MENTORIA D10'),folderId:S.folders[0].id,uses:6,created:now-9*DAY},
-    {id:uid('md'),name:'depoimento-ana.png',type:'foto',size:122000,src:sw('#F3F3F5','#C9C9D1','Depoimento'),folderId:S.folders[1].id,uses:3,created:now-6*DAY},
-    {id:uid('md'),name:'aula-1-preview.mp4',type:'video',size:8400000,src:'',folderId:S.folders[0].id,uses:2,created:now-4*DAY},
-    {id:uid('md'),name:'audio-boas-vindas.ogg',type:'audio',size:420000,src:'',folderId:null,uses:4,created:now-3*DAY},
-    {id:uid('md'),name:'guia-estrutura-conta.pdf',type:'pdf',size:1250000,src:'',folderId:null,uses:1,created:now-2*DAY}
-  ];
-  a1.flow.abertura.media=[S.media[0].id];
-  // publicações & mailing
-  const d=new Date();
-  S.posts=[
-    {id:uid('ps'),title:'Aula ao vivo hoje 20h',text:'🔴 **Hoje 20h** aula ao vivo sobre estrutura de campanha. Link fixado no canal.',channels:[ch1.id],when:new Date(d.getFullYear(),d.getMonth(),d.getDate(),18,0).getTime(),status:'agendado',autoDelete:24,media:[]},
-    {id:uid('ps'),title:'Bônus da semana',text:'Planilha de métricas liberada pra todos os membros 🎁',channels:[ch1.id,ch2.id],when:now-3*DAY,status:'publicado',autoDelete:0,media:[]},
-    {id:uid('ps'),title:'Desafio 7 dias',text:'Começa segunda: desafio de 7 dias de conteúdo.',channels:[ch2.id],when:now+4*DAY,status:'agendado',autoDelete:0,media:[]},
-    {id:uid('ps'),title:'Rascunho — Black Friday',text:'',channels:[],when:null,status:'rascunho',autoDelete:0,media:[]}
-  ];
-  S.mailings=[
-    {id:uid('ml'),name:'Recuperação — quem não comprou (7d)',mode:'dm',agentId:a1.id,segment:'nao_comprou',text:'{primeiro_nome}, ainda dá tempo! Hoje o Mensal sai por **R$ 77**.',buttons:[{type:'plan',ref:a1.plans[0].id,label:'Quero entrar'}],status:'enviado',when:now-5*DAY,recipients:312,delivered:298,clicks:61,sales:14,revenue:107800},
-    {id:uid('ml'),name:'Aviso no canal VIP',mode:'broadcast',agentId:a1.id,channels:[ch1.id],text:'Novo módulo no ar 🚀',buttons:[],status:'enviado',when:now-2*DAY,recipients:184,delivered:184,clicks:77,sales:0,revenue:0},
-    {id:uid('ml'),name:'Lançamento Pack Ganchos',mode:'dm',agentId:a2.id,segment:'todos',text:'Saiu o pack com 100 ganchos 🔥',buttons:[],status:'agendado',when:now+2*DAY,recipients:140,delivered:0,clicks:0,sales:0,revenue:0}
-  ];
-  S.affiliates=[{id:uid('af'),name:'Marcos Vinícius',agentId:a1.id,status:'ativo',sales:12,commission:34900},{id:uid('af'),name:'Juliana Prado',agentId:a1.id,status:'pendente',sales:0,commission:0}];
-  a1.affiliate.open=true;
-  S.affOffers=[{id:uid('ao'),name:'Bot Finanças Pessoais',owner:'@educafin',commission:40,avgTicket:6700}];
-  S.referrals.users=[{name:'Agência Norte',joined:now-12*DAY,revenue:184000},{name:'Studio Lima',joined:now-5*DAY,revenue:42000}];
-  S.pixels={};
-  S.wallet={pixKey:'d10companny@gmail.com',gateway:'mercadopago',withdrawals:[{id:uid('wd'),amount:150000,status:'pago',created:now-10*DAY}]};
-  ensure();
-  S.demo=true;
-  S.notifs=[{t:now-3600e3,text:'Nova venda: Mensal — Mentoria Tráfego Pago (R$ 97,00)'},{t:now-7200e3,text:'Conversa precisa de atenção: Elaine Costa'},{t:now-86400e3,text:'Afiliada Juliana Prado pediu aprovação'}];
-  save();
-}
 function defaultFlow(){return{
   abertura:{media:[],text:'Oi {primeiro_nome}! 👋 Bem-vindo(a) ao canal exclusivo da **D10**.\nEscolhe abaixo como você quer entrar 👇',buttons:[]},
   lembrete:{enabled:true,sends:[{delay:30,unit:'min',text:'{primeiro_nome}, ficou alguma dúvida? Tô aqui pra te ajudar a escolher 😉'},{delay:1,unit:'dia',text:'Última chamada: as vagas desta semana fecham hoje.'}]},
@@ -499,12 +408,12 @@ function modal(title,body,foot='',cls=''){
 }
 function closeModal(){$('#modalroot').innerHTML='';UI.simulate=null}
 const val=id=>{const e=document.getElementById(id);return e?e.value.trim():''};
+async function changePass(){const ps=[...document.querySelectorAll('.card input[type=password]')].map(i=>i.value);const nova=ps[1],conf=ps[2];
+  if(!nova||nova.length<8)return toast('A nova senha precisa de pelo menos 8 caracteres');if(nova!==conf)return toast('As senhas não conferem');
+  const {error}=await CLOUD.sb.auth.updateUser({password:nova});toast(error?'Erro: '+error.message:'Senha trocada ✓')}
 function openDemoMenu(){
-  modal('Dados do protótipo',`<p class="muted" style="margin-bottom:14px">Seus dados ficam salvos na sua conta (Supabase). Use os dados de demonstração para ver o app cheio, ou comece do zero. As duas opções substituem o que está salvo.</p>
-  <div class="grid g2"><button class="btn gold" onclick="seedDemo();ensure();save();closeModal();render();toast('Dados de demonstração carregados')">Carregar demonstração</button>
-  <button class="btn red" onclick="S=blank();S.user.email=CLOUD.user?.email||S.user.email;S.user.name=CLOUD.profileName||S.user.name;S.user.emailOk=true;ensure();save();closeModal();render();toast('Conta zerada')">Começar do zero</button></div>
-  <div class="sep"></div><div class="field"><label class="f">Seu nome</label><input class="inp" id="nm" value="${esc(S.user.name)}"></div>`,
-  `<button class="btn gold" onclick="S.user.name=val('nm')||S.user.name;save();closeModal();render()">Salvar</button>`);
+  modal('Zerar conta',`<p class="muted" style="margin-bottom:14px">Apaga agentes, planos, mídias, publicações e relatórios salvos no painel. Bots conectados e chaves de Integrações continuam.</p>`,
+  `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn red" onclick="S=blank();S.user.email=CLOUD.user?.email||S.user.email;S.user.name=CLOUD.profileName||S.user.name;S.user.emailOk=true;ensure();save();closeModal();render();toast('Conta zerada')">Zerar tudo</button>`);
 }
 function openDocs(){
   modal('Validar documentos',`<p class="muted" style="margin-bottom:14px">Para liberar saques, envie um documento com foto e uma selfie. No sistema real, a validação é feita pelo gateway de pagamento (KYC).</p>
@@ -748,6 +657,27 @@ function pickSample(){modal('Amostras grátis',`${S.media.length?`<div class="ga
 function setMode(m){const a=S.agents.find(x=>x.id===UI.flowAgent);a.mode=m;if(m==='ia')UI.flowStage='ia';else if(UI.flowStage==='ia')UI.flowStage='abertura';save();render()}
 function toggleStage(k){const a=S.agents.find(x=>x.id===UI.flowAgent);a.flow[k].enabled=!a.flow[k].enabled;save();render()}
 function F(){return S.agents.find(x=>x.id===UI.flowAgent)}
+// ---------- modelos de cérebro para agentes de IA
+const AI_MODELS={
+  vendedor:{label:'Vendedor consultivo',role:'consultora de vendas',objective:'converter',tone:'Amigável',
+    mission:'Ajudar cada pessoa a entender se o produto resolve o problema dela e conduzir até a compra com confiança, sem pressão.',
+    goals:'Fechar a venda quando o produto fizer sentido para a pessoa\nDescobrir a dor e o objetivo antes de oferecer\nTratar objeções com fatos e empatia\nDeixar a pessoa se sentindo bem atendida, mesmo se não comprar',
+    steps:'',rules:'Sempre descubra o objetivo da pessoa antes de falar de preço\nRecomende um único produto por vez, o que mais combina\nDepois de apresentar o preço, pergunte se faz sentido para ela',limits:'Nunca pressionar com urgência falsa\nNunca comparar com concorrentes'},
+  sdr:{label:'Qualificador (SDR)',role:'especialista de pré-atendimento',objective:'qualificar',tone:'Profissional',
+    mission:'Entender rapidamente se a pessoa tem o perfil para o produto e encaminhar os qualificados para a compra ou para a equipe.',
+    goals:'Descobrir nicho, tamanho do negócio, desafio principal e orçamento\nIdentificar se é o momento certo de comprar\nEncaminhar quem tem perfil para a oferta ou para um especialista',
+    steps:'Acolher e se apresentar em uma frase\nPerguntar o nicho e o que a pessoa faz hoje\nPerguntar qual o maior desafio agora\nPerguntar se já investiu em algo parecido e quanto pretende investir\nSe tiver perfil: apresentar a solução e oferecer; se não tiver: agradecer e indicar um conteúdo gratuito\nSe pedir algo complexo: chamar a equipe',
+    rules:'Faça no máximo uma pergunta por mensagem\nResuma o que entendeu antes de recomendar',limits:'Nunca oferecer desconto antes de qualificar\nNunca prometer reunião ou horário sem confirmação da equipe'},
+  suporte:{label:'Suporte e pós-venda',role:'atendente de suporte',objective:'duvidas',tone:'Amigável',
+    mission:'Resolver dúvidas de clientes com rapidez e cuidado, garantindo que aproveitem o que compraram.',
+    goals:'Resolver a dúvida na primeira resposta sempre que possível\nGarantir que o cliente acesse o que comprou\nIdentificar oportunidade de renovação ou upgrade sem forçar',
+    steps:'Acolher e pedir que a pessoa explique a dúvida\nConfirmar o que entendeu\nResponder com o passo a passo da base de conhecimento\nPerguntar se resolveu\nSe não resolveu ou for problema técnico: chamar a equipe',
+    rules:'Seja paciente e claro, como se explicasse para alguém que nunca usou\nConfirme se a dúvida foi resolvida antes de encerrar',limits:'Nunca prometer reembolso; sempre passar para a equipe\nNunca oferecer produto se a pessoa estiver com problema não resolvido'}
+};
+function aiArea(k,label,hint,max){const v=F().ia[k]||'';return `<div class="field"><label class="f">${label} <span class="dim">(${v.length}/${max})</span></label><textarea class="inp" style="min-height:64px" maxlength="${max}" oninput="setF('ia.${k}',this.value)">${esc(v)}</textarea><div class="hint">${hint}</div></div>`}
+function applyAiModel(k){const m=AI_MODELS[k],ia=F().ia;const has=['mission','goals','steps','rules','limits'].some(x=>(ia[x]||'').trim());
+  const go=()=>{Object.assign(ia,{role:m.role,objective:m.objective,tone:m.tone,mission:m.mission,goals:m.goals,steps:m.steps,rules:m.rules,limits:m.limits});ia.name ||= 'Ana';ia.company ||= F().name||'';save();render();toast('Modelo "'+m.label+'" aplicado — ajuste do seu jeito')};
+  if(has)confirmBox('Substituir missão, objetivos, etapas, regras e limites pelo modelo "'+m.label+'"?',go);else go()}
 function setF(path,v,rerender){const a=F();const ks=path.split('.');let o=a;ks.slice(0,-1).forEach(k=>o=o[k]);o[ks.at(-1)]=v;save();if(rerender)render();else refreshPreview()}
 function refreshPreview(){const pv=document.querySelector('.pv .phone');if(pv){const a=F();pv.outerHTML=previewPhone(a,UI.flowPlatform||a.platform)}}
 function msgEditor(path,text,label='Mensagem'){
@@ -767,6 +697,14 @@ function stageEditor(a){
     return `<div class="card-h"><div><h2>Cérebro da IA</h2><p>No modo IA, os momentos do roteiro ficam desligados: a IA assume a conversa inteira.</p></div><span class="badge gold">IA Agente</span></div>
     <h3>Amostras grátis</h3><p class="muted small" style="margin-bottom:8px">Mídias que a IA pode enviar de graça quando o cliente pede ou hesita. Uma por vez, sem repetir para a mesma pessoa.</p>
     <div class="media" style="margin-bottom:16px">${ia.samples.map((id,i)=>{const m=S.media.find(x=>x.id===id);return`<div class="m" style="background-image:url('${m?.src||''}')">${m?.src?'':esc(m?.type||'?')}<button onclick="F().ia.samples.splice(${i},1);save();render()">×</button></div>`}).join('')}<div class="m add" onclick="pickSample()">${ic('plus')}</div></div>
+    <div class="sep"></div><div class="between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px"><div><h3>Identidade e missão</h3><p class="muted small">Quem é o atendente, o que ele busca e até onde pode ir. Comece por um modelo e ajuste.</p></div><div class="row" style="gap:6px;flex-wrap:wrap">${Object.entries(AI_MODELS).map(([k,m])=>`<button class="btn sm" onclick="applyAiModel('${k}')">${m.label}</button>`).join('')}</div></div>
+    <div class="grid g3" style="gap:10px"><div class="field"><label class="f">Nome do atendente</label><input class="inp" value="${esc(ia.name||'')}" placeholder="Ex.: Ana" oninput="setF('ia.name',this.value)"></div><div class="field"><label class="f">Função</label><input class="inp" value="${esc(ia.role||'')}" placeholder="Ex.: consultora de vendas" oninput="setF('ia.role',this.value)"></div><div class="field"><label class="f">Empresa / marca</label><input class="inp" value="${esc(ia.company||'')}" placeholder="Ex.: D10 Companny" oninput="setF('ia.company',this.value)"></div></div>
+    ${aiArea('mission','Missão','Em uma ou duas frases: por que este atendente existe.',600)}
+    ${aiArea('goals','Objetivos','Um por linha, do mais importante para o menos.',1000)}
+    ${aiArea('steps','Etapas da conversa','Um passo por linha. Deixe vazio para usar o roteiro padrão: acolher → entender → conectar → oferecer → objeções → fechar.',2000)}
+    ${aiArea('rules','Regras (sempre faça)','Uma por linha. Ex.: Sempre pergunte o nicho do cliente antes de recomendar.',1500)}
+    ${aiArea('limits','Limites (nunca faça)','Uma por linha. Ex.: Nunca falar de prazos de entrega.',1500)}
+    <p class="hint">Sempre ativos, mesmo sem escrever: não inventar preços ou garantias, não fingir ser humano se perguntarem, não pedir senha ou cartão, chamar a equipe em reclamação ou reembolso.</p>
     <div class="sep"></div><h3 style="margin-bottom:8px">Personalidade</h3>
     <div class="field"><label class="f">Persona <span class="dim">(${(ia.persona||'').length}/2000)</span></label><textarea class="inp" maxlength="2000" oninput="setF('ia.persona',this.value)">${esc(ia.persona)}</textarea><div class="hint">Como a IA conversa: tom, jeito, linguagem.</div></div>
     <label class="f">Tom de voz</label><div class="tabs" style="margin-bottom:14px">${['Amigável','Provocante','Ousado','Profissional'].map(t=>`<button class="${ia.tone===t?'on':''}" onclick="setF('ia.tone','${t}',true)">${t}</button>`).join('')}</div>
@@ -796,7 +734,7 @@ function stageEditor(a){
     <div class="sep"></div><h3 style="margin-bottom:8px">Depois do último envio</h3><div class="grid g2" style="gap:8px">
      <div class="choice ${f.lembrete.after==='parar'?'on':''}" style="padding:11px" onclick="setF('flow.lembrete.after','parar',true)"><b style="margin:0">Parar a sequência</b><p>Não envia mais nada. A pessoa ainda pode comprar pelo /start.</p></div>
      <div class="choice ${f.lembrete.after==='repetir'?'on':''}" style="padding:11px" onclick="setF('flow.lembrete.after','repetir',true)"><b style="margin:0">Repetir o último envio</b><p>Reenvia a melhor oferta de tempos em tempos, até comprar ou bloquear.</p></div></div>
-    <div class="banner blue" style="margin-top:14px"><span>Reenvia toda a sequência (do 1º ao último envio) para todos os leads ativos do bot. Disponível a cada 30 min.</span><button class="btn sm" onclick="if(Date.now()-(F().flow.lembrete.last||0)<18e5)return toast('Aguarde 30 min entre redisparos');F().flow.lembrete.last=Date.now();save();toast('Sequência redisparada para '+S.leads.filter(l=>l.agentId===F().id).length+' leads (simulação)')">Redisparar agora</button></div>`;
+    <div class="banner blue" style="margin-top:14px"><span>Reenvia toda a sequência (do 1º ao último envio) para todos os leads ativos do bot. Disponível a cada 30 min.</span><button class="btn sm" onclick="if(Date.now()-(F().flow.lembrete.last||0)<18e5)return toast('Aguarde 30 min entre redisparos');toast('Redisparo manual chega na próxima atualização do motor')">Redisparar agora</button></div>`;
   if(st==='bump')return `<div class="card-h"><div><h2>Order bump em cascata</h2><p>Ofertas extras em sequência no checkout. Aceitou uma, aparece a próxima; recusou, vai para o pagamento. Tudo que a pessoa aceitar entra no mesmo Pix.</p></div></div>
     <label class="f">Iniciar a cascata quando a pessoa escolher</label><div class="tabs" style="margin-bottom:12px">${[['qualquer','Qualquer produto'],['planos','Só planos'],['packs','Só packs']].map(([k,l])=>`<button class="${f.bump.trigger===k?'on':''}" onclick="setF('flow.bump.trigger','${k}',true)">${l}</button>`).join('')}</div>
     <p class="hint" style="margin-bottom:12px">Um bump não aparece se o item oferecido já estiver nesta compra.</p>
@@ -912,8 +850,22 @@ function simSend(){
   const inp=$('#simin');const t=inp.value.trim();if(!t)return;inp.value='';const a=simAgent();simPush({from:'lead',text:t});
   if(a.mode!=='ia'){simPush({from:'bot',text:'Escolhe uma das opções abaixo 👇',buttons:a.flow.abertura.buttons.length?a.flow.abertura.buttons:a.plans.map(p=>({type:'plan',ref:p.id,label:p.name}))});return}
   UI.simulate.msgs.push({typing:true,t:Date.now()});simRender();
+  if(LIVE.secrets?.openai&&CLOUD.user)return simAiReal(a);
   setTimeout(()=>{UI.simulate.msgs=UI.simulate.msgs.filter(m=>!m.typing);simPush(iaReply(a,t))},900);
 }
+async function simAiReal(a){const s=UI.simulate;
+  try{if(!s.synced){await syncMirror();s.synced=true}
+    const history=s.msgs.filter(m=>!m.sys&&!m.typing&&!m.pix&&m.text).map(m=>({role:m.from==='lead'?'user':'assistant',content:m.text}));
+    const r=await api('ai_test',{agentId:a.id,history,channel:s.plat,leadName:s.lead.name});
+    if(UI.simulate!==s)return;s.msgs=s.msgs.filter(m=>!m.typing);
+    if(r.discount>(s.discount||0))s.discount=r.discount;
+    const allowed=[...a.plans.filter(p=>a.ia.allowPlans.includes(p.id)).map(p=>({type:'plan',ref:p.id,label:p.name+' — '+brl(Math.round(p.price*(1-(s.discount||0)/100)))})),...a.packs.filter(p=>a.ia.allowPacks.includes(p.id)).map(p=>({type:'pack',ref:p.id,label:p.name+' — '+brl(Math.round(p.price*(1-(s.discount||0)/100)))}))];
+    r.replies.forEach((t,i)=>s.msgs.push({from:'bot',text:t,t:Date.now(),buttons:i===r.replies.length-1&&r.show_products?allowed:undefined}));
+    if(r.stage)s.msgs.push({sys:true,text:'IA real · etapa: '+r.stage+(s.discount?` · desconto ${s.discount}%`:''),t:Date.now()});
+    if(r.handoff)s.msgs.push({sys:true,text:'🙋 A IA chamou a equipe (no atendimento real, a conversa vai para Conversas)',t:Date.now()});
+    if(r.create_pix){const item=[...a.plans,...a.packs].find(p=>p.id===r.create_pix);if(item){s.pendingOrder={item,bumps:[],bumpIdx:99};simRender();return simPix()}}
+    simRender()}
+  catch(e){s.msgs=s.msgs.filter(m=>!m.typing);s.msgs.push({sys:true,text:'Erro na IA: '+e.message,t:Date.now()});simRender()}}
 // Motor de IA local (no sistema real, chama o modelo de IA com o "cérebro" do agente)
 function iaReply(a,t){
   const ia=a.ia,s=t.toLowerCase(),sim=UI.simulate,n=sim.lead.name.split(' ')[0];
@@ -948,7 +900,7 @@ function qr(seed){let h='';let x=0;for(const c of seed)x=(x*31+c.charCodeAt(0))>
   return `<svg viewBox="0 0 150 150" fill="#111">${h}</svg>`}
 
 // ---------- Conversas ----------
-const allConvos=()=>LIVE.convos.length||!S.demo?liveConvos():S.convos;
+const allConvos=()=>liveConvos();
 PAGES.conversas=()=>{
   const src=allConvos();
   const list=src.filter(c=>UI.convoFilter==='todas'||(UI.convoFilter==='atencao'&&c.attention)||c.handler===UI.convoFilter).sort((a,b)=>b.updated-a.updated);
@@ -1160,7 +1112,7 @@ function updSeg(){const a=S.agents.find(x=>x.id===val('ma'));const mode=val('mm'
 function saveMailing(status){
   if(!val('mn')||!val('mt'))return toast('Preencha nome e mensagem');
   const mode=val('mm'),ag=val('ma');const rec=mode==='dm'?segCount(ag,val('ms')):[...document.querySelectorAll('.mch:checked')].reduce((s,i)=>s+(S.channels.find(c=>c.id===i.value)?.members||0),0);
-  const w=val('mw')?new Date(val('mw')).getTime():Date.now();const st=status||(S.demo?(w>Date.now()+60000?'agendado':'enviado'):(w>Date.now()+60000?'agendado':'na_fila'));
+  const w=val('mw')?new Date(val('mw')).getTime():Date.now();const st=status||(w>Date.now()+60000?'agendado':'na_fila');
   const del=st==='enviado'?Math.round(rec*.96):0;
   S.mailings.unshift({id:uid('ml'),name:val('mn'),mode,agentId:ag,segment:val('ms'),text:val('mt'),buttons:val('mb')?[{ref:val('mb')}]:[],status:st,when:w,recipients:rec,delivered:del,clicks:Math.round(del*.18),sales:0,revenue:0});
   UI.mailTab=st==='na_fila'?'enviado':st;save();closeModal();render();syncMirror();toast(st==='na_fila'?'Disparo na fila: começa em até 1 minuto':st==='enviado'?`Disparo iniciado para ${rec} destinatários`:st==='agendado'?'Disparo agendado':'Rascunho salvo');
@@ -1291,18 +1243,16 @@ function ensure(){ // completa dados antigos salvos no navegador
   S.billing ||= {model:'nosso',card:false};
   S.user.phone ??= '';S.user.lang ??= 'pt';S.user.doc ??= '';
   S.chatters ||= [];S.quickReplies ||= [];
-  S.orders.forEach((o,i)=>{if(!o.via){o.via=o.recovered?'recuperacao':o.fromMailing?'mailing':['direta','direta','direta','lembrete','posvenda','renovacao','chat'][i%7]}
-    if(o.status==='pago'&&i%41===0)o.status='reembolsado';if(o.status==='pendente'&&i%5===0)o.status='expirado'});
+  S.orders.forEach(o=>{o.via ||= o.recovered?'recuperacao':o.fromMailing?'mailing':'direta'});
   S.agents.forEach(a=>{a.plans.forEach(p=>{p.status ||= 'ativo';p.customDays ??= 30;p.expiry ||= {on:true,before:3,winback:2,hour:'10:00',text:'{primeiro_nome}, seu acesso vence em {dias_restantes} dias. Renove agora e não perca nada 👇',discount:0}});
     a.packs.forEach(p=>{p.desc ??= '';p.files ||= [];p.status ||= 'ativo'});
     const ia=a.ia;ia.tone ||= 'Amigável';if(!['Amigável','Provocante','Ousado','Profissional'].includes(ia.tone))ia.tone='Amigável';
     ia.first ??= 'Oi {primeiro_nome}! 👋 Que bom te ver aqui. Posso te mostrar como funciona?';ia.objective ||= 'converter';ia.followup ??= true;ia.samples ||= [];
     ia.allowPlans ||= a.plans.map(p=>p.id);ia.allowPacks ||= a.packs.map(p=>p.id);ia.maxDiscount ??= 15;ia.negStyle ||= 'negociar';
-    ia.kb ??= ia.product||'';ia.safeHuman ??= true;ia.safeNoFree ??= true;ia.safeNoInvent ??= true;
+    ia.kb ??= ia.product||'';ia.name ??= '';ia.role ??= '';ia.company ??= '';ia.mission ??= '';ia.goals ??= '';ia.steps ??= '';ia.rules ??= '';ia.limits ??= '';ia.safeHuman ??= true;ia.safeNoFree ??= true;ia.safeNoInvent ??= true;
     const f=a.flow;f.lembrete.after ||= 'parar';f.lembrete.sends.forEach((s,i)=>s.discount ??= i*5);f.bump.trigger ||= 'qualquer';f.recuperacao.window ??= 30});
   S.posts.forEach(p=>{p.kind ||= 'midia';p.poll ||= ['',''];p.recur ||= null});
-  if(!S.chatters.length&&S.agents.length&&S.orders.length>20){S.chatters=[{id:uid('cht'),email:'ana.atendimento@gmail.com',name:'Ana (atendimento)',commission:20,over:'ofertas',time:'sempre',bots:[S.agents[0].id],status:'ativo',sales:18,revenue:174600},{id:uid('cht'),email:'joao.vendas@gmail.com',name:'João',commission:15,over:'toda',time:'30',bots:[S.agents[0].id],status:'convidado',sales:0,revenue:0}];
-    S.quickReplies=[{id:uid('qr'),title:'Preço',text:'O Mensal sai por R$ 97 e você entra na hora 🚀'},{id:uid('qr'),title:'Garantia',text:'Você tem 7 dias de garantia, risco zero.'}]}
+
 }
 
 // ---------- Pedidos ----------
@@ -1423,7 +1373,7 @@ PAGES.conta=()=>{const u=S.user,b=S.billing;
     <div class="field"><label class="f">CPF ou CNPJ</label><div class="copy"><input class="inp" id="adoc" value="${esc(u.doc)}" placeholder="000.000.000-00"><button class="btn" onclick="S.user.doc=val('adoc');save();toast('Documento salvo')">Salvar</button></div><div class="hint">Validamos seu documento e liberamos os saques da carteira.</div></div>
     <div class="field"><label class="f">Chave Pix ${S.wallet.pixKey?'<span class="badge green">Ativa</span>':'<span class="badge gold">Pendente</span>'}</label><div class="copy"><input class="inp" id="apk" value="${esc(S.wallet.pixKey)}" placeholder="e-mail, CPF, telefone ou chave aleatória"><button class="btn" onclick="S.wallet.pixKey=val('apk');save();render();toast('Chave Pix salva')">Salvar</button></div></div>
     <div class="sep"></div><div class="between"><div><h3>Receber no cartão</h3><p class="muted small">Taxa de 10% (mín. R$ 1,99). Libera para saque 1x por semana; contestação pode deixar o saldo negativo.</p></div><button class="switch ${b.card?'on':''}" onclick="S.billing.card=!S.billing.card;save();render();toast(S.billing.card?'Cartão ativado':'Cartão desligado')"></button></div></div>
-   <div class="card"><h2 style="margin-bottom:12px">Segurança</h2><div class="field"><label class="f">Senha atual</label><input class="inp" type="password"></div><div class="grid g2"><div class="field"><label class="f">Nova senha</label><input class="inp" type="password"></div><div class="field"><label class="f">Confirmar nova senha</label><input class="inp" type="password"></div></div><button class="btn" onclick="toast('Senha trocada (simulação)')">Trocar senha</button>
+   <div class="card"><h2 style="margin-bottom:12px">Segurança</h2><div class="field"><label class="f">Senha atual</label><input class="inp" type="password"></div><div class="grid g2"><div class="field"><label class="f">Nova senha</label><input class="inp" type="password"></div><div class="field"><label class="f">Confirmar nova senha</label><input class="inp" type="password"></div></div><button class="btn" onclick="changePass()">Trocar senha</button>
     <div class="sep"></div><div class="between"><div><h3>Verificação em duas etapas</h3><p class="muted small">Protege saques e login com um código (app autenticador ou e-mail).</p></div><button class="switch ${u.twoFA?'on':''}" onclick="S.user.twoFA=!S.user.twoFA;save();render()"></button></div></div>
    <div class="card" style="border-color:rgba(255,92,97,.35)"><h2 style="color:var(--red);margin-bottom:6px">Zona de perigo</h2><p class="muted small" style="margin-bottom:12px">Ao excluir a conta, todos os bots param na hora e os dados são anonimizados. Não dá para desfazer.</p><button class="btn red" onclick="delAccount()">Excluir minha conta</button></div>
   </div>`};
@@ -1462,11 +1412,11 @@ async function afterLogin(user){
   CLOUD.ws=ws;
   const {data:prof}=await CLOUD.sb.from('profiles').select('name').eq('id',user.id).maybeSingle();CLOUD.profileName=prof?.name||user.user_metadata?.name||user.email.split('@')[0];
   if(ws&&ws.state&&ws.state.agents){S=ws.state}
-  else{S=blank();S.demo=false}
+  else{S=blank()}
   S.user.email=user.email;S.user.emailOk=true;if(!S.user.name)S.user.name=CLOUD.profileName;
   ensure();$('#auth').style.display='none';$('#umail').textContent=user.email;cloudStatus('','Salvo');try{await loadLive()}catch(e){console.error(e)}
   if(!location.hash)location.hash='dashboard';route();
-  if(!ws?.state?.agents){save();setTimeout(()=>modal('Bem-vindo ao Colaborador Automático 👋',`<p class="muted" style="margin-bottom:14px">Sua conta está pronta e vazia. Você pode começar criando seu primeiro agente ou carregar dados de demonstração para explorar todas as telas.</p><div class="grid g2"><button class="btn gold" onclick="closeModal();startWizard()">Criar meu primeiro agente</button><button class="btn" onclick="seedDemo();ensure();save();closeModal();render();toast('Demonstração carregada')">Ver com dados de demonstração</button></div>`),300)}
+  if(!ws?.state?.agents){save();setTimeout(()=>modal('Bem-vindo ao Colaborador Automático 👋',`<p class="muted" style="margin-bottom:14px">Sua conta está pronta e vazia. Todos os números começam zerados e só sobem com vendas reais. Comece criando seu primeiro agente.</p><div class="grid g2"><button class="btn gold" onclick="closeModal();startWizard()">Criar meu primeiro agente</button><button class="btn" onclick="closeModal()">Explorar o painel</button></div>`),300)}
 }
 function cloudSave(){if(!CLOUD.user||!CLOUD.ws)return;cloudStatus('saving','Salvando…');clearTimeout(CLOUD.timer);CLOUD.timer=setTimeout(cloudFlush,1200);clearTimeout(CLOUD.mirrorTimer);CLOUD.mirrorTimer=setTimeout(syncMirror,6000)}
 async function cloudFlush(){if(!CLOUD.user||!CLOUD.ws||!S)return;clearTimeout(CLOUD.timer);
@@ -1608,18 +1558,6 @@ function liveConvos(){return LIVE.convos.map(c=>({id:c.id,_live:true,leadId:c.le
 // ---------- atualização periódica
 setInterval(async()=>{if(!CLOUD.user||!S||document.hidden)return;try{await loadLive();if(UI.convo&&LIVE.convos.some(c=>c.id===UI.convo))await loadMsgs(UI.convo)}catch(e){}
   if(['dashboard','pedidos','assinantes','conversas','contas','canais','relatorios','agentes','publicacoes','mailing'].includes(R.page)&&!$('#modalroot').innerHTML&&!document.activeElement?.matches?.('input,textarea,select'))render();else renderNav()},12000);
-
-// ---------- simulação de vendas ao vivo ----------
-setInterval(()=>{
-  if(!S||!S.demo)return;
-  const live=S.agents.filter(a=>a.status==='ativo'&&a.plans.length);if(!live.length||Math.random()>.35)return;
-  const a=live[Math.floor(Math.random()*live.length)];const p=a.plans[Math.floor(Math.random()*a.plans.length)];
-  const lead={id:uid('ld'),name:['Rita','Caio','Lia','Davi','Nara','Enzo'][Math.floor(Math.random()*6)]+' '+['Souza','Lima','Alves','Rocha'][Math.floor(Math.random()*4)],agentId:a.id,linkId:null,source:'organic',started:Date.now(),sawOffer:true};
-  S.leads.push(lead);S.orders.push({id:uid('or'),leadId:lead.id,agentId:a.id,kind:'plan',itemId:p.id,itemName:p.name,amount:p.price,bump:0,status:'pago',recovered:false,created:Date.now(),source:'organic'});
-  S.notifs.unshift({t:Date.now(),text:`Nova venda: ${p.name} — ${a.name} (${brl(p.price)})`});S.notifs=S.notifs.slice(0,40);save();
-  if(!S)return;
-  if(['dashboard','relatorios','carteira'].includes(R.page)&&!$('#modalroot').innerHTML)render();else renderNav();
-},20000);
 
 boot();
 </script>
