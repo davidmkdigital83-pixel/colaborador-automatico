@@ -92,7 +92,8 @@ async function subscriptions(count: (k: string) => void) {
         await tgCall(bot, "banChatMember", { chat_id: s.chat_id, user_id: Number(lead.chat_id), until_date: Math.floor(now / 1000) + 60 });
         await tgCall(bot, "unbanChatMember", { chat_id: s.chat_id, user_id: Number(lead.chat_id), only_if_banned: true });
       } else if (s.chat_id && bot.platform === "whatsapp") {
-        if (bot.instance !== "ext") await evo(bot.workspace_id, `/group/updateParticipant/${bot.instance}?groupJid=${encodeURIComponent(s.chat_id)}`, { action: "remove", participants: [lead.chat_id.replace(/@.*/, "")] }).catch(() => null);
+        if (bot.instance === "ext") await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: lead.chat_id, payload: { removeFrom: s.chat_id } });
+        else await evo(bot.workspace_id, `/group/updateParticipant/${bot.instance}?groupJid=${encodeURIComponent(s.chat_id)}`, { action: "remove", participants: [lead.chat_id.replace(/@.*/, "")] }).catch(() => null);
       }
       await sb.from("subscriptions").update({ status: "expirada" }).eq("id", s.id);
       await send(bot, lead, { text: `Seu acesso ao ${plan?.name || "plano"} venceu. Quer voltar? 👇`, buttons: renewBtn }); count("expirou");

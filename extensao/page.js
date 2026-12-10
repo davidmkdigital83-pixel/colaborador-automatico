@@ -57,6 +57,14 @@
     for (const it of items || []) {
       const chat = it.chat_id; const p = it.payload || {};
       try {
+        if (p.removeFrom) { // plano venceu: remove a pessoa do grupo
+          await WPP.group.removeParticipants(p.removeFrom, [chat]);
+          results.push({ id: it.id, ok: true }); continue;
+        }
+        if (p.inviteGroup) { // pagamento aprovado: envia o link do grupo
+          const code = await WPP.group.getInviteCode(p.inviteGroup);
+          p.text = String(p.text || '{link}').replace('{link}', 'https://chat.whatsapp.com/' + code);
+        }
         try { await WPP.chat.markIsRead(chat); } catch (e) {}
         if (p.text && !p.photoBase64) { await typing(chat, p.text); }
         if (p.photoBase64) {

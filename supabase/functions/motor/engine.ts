@@ -370,7 +370,7 @@ export async function fulfill(ws: string, orderId: string) {
   }
   const pv = agent?.flow?.posvenda;
   const offer = pv?.enabled !== false && pv?.offerPackId ? products.find((p) => p.id === pv.offerPackId && !bought.some((b: any) => b.id === p.id)) : null;
-  const text = pv?.enabled !== false && pv?.text ? fill(pv.text, lead, { link: link || "(o acesso foi enviado acima)" }) : `Pagamento confirmado ✅${link ? `\nSeu acesso: ${link}` : ""}`;
+  const text = pv?.enabled !== false && pv?.text ? fill(pv.text, lead, { link: link || "(o link de acesso chega em uma mensagem separada)" }) : `Pagamento confirmado ✅${link ? `\nSeu acesso: ${link}` : ""}`;
   await send(bot, lead, { text, buttons: offer ? [{ label: `${offer.name} — ${brl(offer.price_cents)}`, data: `p:${offer.id}:0` }] : [] });
   await logMsg(lead, "sistema", `Pagamento confirmado: ${order.product_name} (${brl(order.amount_cents + (order.bump_cents || 0))})`);
 }
@@ -391,9 +391,16 @@ async function grantAccess(bot: Bot, lead: Lead, plan: any, order: any) {
       await tg(bot, "unbanChatMember", { chat_id: dest.chat_id, user_id: Number(lead.chat_id), only_if_banned: true });
       const r = await tg(bot, "createChatInviteLink", { chat_id: dest.chat_id, member_limit: 1, expire_date: Math.floor(Date.now() / 1000) + 7 * 86400, name: `pedido ${order.id}`.slice(0, 32) });
       link = r?.result?.invite_link || "";
+    } else if (bot.instance === "ext") {
+      // WhatsApp pela extensão: a própria extensão pega o link do grupo e envia ao cliente
+      await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: lead.chat_id,
+        payload: { inviteGroup: dest.chat_id, text: `🔑 Seu acesso ao grupo *${dest.name || plan.name}*: {link}` } });
+      link = "";
     } else {
-      const r = await evo(bot.workspace_id, `/group/inviteCode/${bot.instance}?groupJid=${encodeURIComponent(dest.chat_id)}`, undefined, "GET");
-      link = r?.inviteUrl || (r?.inviteCode ? `https://chat.whatsapp.com/${r.inviteCode}` : "");
+      try {
+        const r = await evo(bot.workspace_id, `/group/inviteCode/${bot.instance}?groupJid=${encodeURIComponent(dest.chat_id)}`, undefined, "GET");
+        link = r?.inviteUrl || (r?.inviteCode ? `https://chat.whatsapp.com/${r.inviteCode}` : "");
+      } catch (e) { console.error("inviteCode", e); }
     }
   }
   if (prev) await sb.from("subscriptions").update({ expires_at: expires, order_id: order.id, warned_at: null, winback_at: null, invite_link: link || prev.invite_link }).eq("id", prev.id);

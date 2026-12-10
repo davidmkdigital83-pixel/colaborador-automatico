@@ -126,6 +126,25 @@ export const handler = async (req: Request): Promise<Response> => {
         if (!r.ok) return json({ error: "A OpenAI não respondeu: " + (r.error || r.status) }, 502);
         return json({ replies: r.replies, show_products: !!r.out.show_products, charge: r.out.charge || null, resend_pix: !!r.out.resend_pix, create_pix: r.out.create_pix || null, discount: Number(r.out.discount || 0), handoff: !!r.out.handoff, stage: r.out.stage || null });
       }
+      // ---------- Redisparar a sequência de lembretes para quem entrou e não comprou
+      case "refire_reminders": {
+        const { agent } = await getAgent(ws, String(p.agentId || ""));
+        const sends = agent?.flow?.lembrete?.sends || [];
+        if (!agent || !sends.length) return json({ error: "Este agente não tem lembretes configurados." }, 400);
+        const { data: leads } = await sb.from("leads").select("id,bot_id").eq("workspace_id", ws).eq("agent_id", agent.id).eq("origin", "bot").eq("blocked", false).limit(1000);
+        const { data: buyers } = await sb.from("orders").select("lead_id").eq("workspace_id", ws).eq("agent_id", agent.id).eq("status", "pago");
+        const paid = new Set((buyers || []).map((o) => o.lead_id));
+        const unit = (u: string) => (u === "dia" ? 86_400_000 : u === "hora" ? 3_600_000 : 60_000);
+        let n = 0;
+        for (const l of leads || []) {
+          if (paid.has(l.id) || !l.bot_id) continue;
+          await sb.from("jobs").update({ status: "cancelado" }).eq("workspace_id", ws).eq("kind", "lembrete").eq("status", "pendente").eq("payload->>leadId", l.id);
+          let t = Date.now() + 60_000 + n * 1500; // espaça os envios para não parecer disparo em massa
+          const rows = sends.map((x: any, i: number) => { if (i > 0) t += (x.delay || 1) * unit(x.unit); return { workspace_id: ws, kind: "lembrete", run_at: new Date(t).toISOString(), payload: { leadId: l.id, botId: l.bot_id, idx: i } }; });
+          await sb.from("jobs").insert(rows); n++;
+        }
+        return json({ ok: true, leads: n });
+      }
       // ---------- Testar chaves
       case "test_keys": {
         const s = await secrets(ws); const out: Record<string, string> = {};
