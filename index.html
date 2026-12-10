@@ -329,7 +329,7 @@ function blank(){return{
   affiliates:[],affOffers:[],referrals:{code:'D10'+Math.random().toString(36).slice(2,6).toUpperCase(),users:[]},
   convos:[],orders:[],leads:[],pixels:{},apiTokens:[],mcp:[],notifs:[]
 }}
-function save(){try{localStorage.setItem(KEY+':'+(CLOUD.user?.id||'anon'),JSON.stringify(S))}catch(e){} cloudSave()}
+function save(){try{localStorage.setItem(KEY+':'+(CLOUD.user?.id||'anon'),JSON.stringify({...S,orders:S.orders.filter(o=>!o._bot),leads:S.leads.filter(l=>!l._bot)}))}catch(e){} cloudSave()}
 
 // ---------- dados de demonstração ----------
 function seedDemo(){
@@ -615,14 +615,15 @@ PAGES.agentes=()=>{
   ${S.agents.length?`<div class="grid g3">${S.agents.map(a=>{const m=metrics(a.id);return`<div class="card">
    <div class="between" style="margin-bottom:12px"><div class="row"><div class="iconbox">${ic(a.platform==='telegram'?'tg':'wa')}</div><div><h3>${esc(a.name)}</h3><span class="dim small">${a.platform==='telegram'?'@':'+'}${esc(a.username)}</span></div></div>
    <span class="badge ${a.status==='ativo'?'green':''}"><i class="dot"></i>${a.status==='ativo'?'Ativo':'Pausado'}</span></div>
-   <div class="row" style="margin-bottom:14px"><span class="badge ${a.mode==='ia'?'gold':''}">${a.mode==='ia'?'IA Agente · 10%':'Roteiro · 5%'}</span><span class="badge">${a.plans.length} planos</span><span class="badge">${a.packs.length} packs</span></div>
+   <div class="row" style="margin-bottom:10px"><span class="badge ${a.mode==='ia'?'gold':''}">${a.mode==='ia'?'IA Agente · 10%':'Roteiro · 5%'}</span><span class="badge">${a.plans.length} planos</span><span class="badge">${a.packs.length} packs</span></div>
+   <div class="between" style="margin-bottom:14px;padding:8px 10px;border:1px dashed var(--line2);border-radius:9px">${botBadge(a)}${botOf(a)?`<button class="btn ghost sm" onclick="botStatus('${botOf(a).id}')">Verificar</button>`:`<span class="row" style="gap:6px"><button class="btn sm gold" onclick="connectTelegram('${a.id}')">${ic('tg',14)}Telegram</button><button class="btn sm" onclick="connectWhatsApp('${a.id}')">${ic('wa',14)}WhatsApp</button></span>`}</div>
    <div class="grid g3" style="gap:8px;margin-bottom:14px"><div><div class="dim small">Receita 30d</div><b>${brl(m.rev)}</b></div><div><div class="dim small">Vendas</div><b>${m.paid}</b></div><div><div class="dim small">Conversão</div><b>${pct(m.conv)}</b></div></div>
    <div class="row"><button class="btn sm" onclick="UI.flowAgent='${a.id}';go('fluxos')">${ic('flow')}Fluxo</button><button class="btn sm" onclick="editProducts('${a.id}')">Produtos</button><button class="btn sm" onclick="simulate('${a.id}')">${ic('play')}Testar</button>
    <button class="btn ghost sm" onclick="toggleAgent('${a.id}')">${a.status==='ativo'?'Pausar':'Ativar'}</button><button class="btn ghost sm red" onclick="delAgent('${a.id}')">${ic('trash')}</button></div></div>`}).join('')}</div>`
   :`<div class="card">${empty('bot','Nenhum agente ainda','Crie seu primeiro agente de vendas em 5 etapas.',`<button class="btn gold" onclick="startWizard()">Criar agente</button>`)}</div>`}`;
 };
 function toggleAgent(id){const a=S.agents.find(x=>x.id===id);a.status=a.status==='ativo'?'pausado':'ativo';save();render();toast(a.status==='ativo'?'Agente ativado':'Agente pausado')}
-function delAgent(id){modal('Excluir agente',`<p>Excluir <b>${esc(agName(id))}</b>? O bot para de responder e os links deixam de funcionar. Vendas antigas ficam no histórico.</p>`,`<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn gold" style="background:var(--red);border-color:var(--red);color:#fff" onclick="S.agents=S.agents.filter(a=>a.id!=='${id}');save();closeModal();render();toast('Agente excluído')">Excluir</button>`)}
+function delAgent(id){const b=LIVE.bots.find(x=>x.agent_id===id);if(b)api('disconnect',{botId:b.id}).then(loadLive).catch(()=>null);modal('Excluir agente',`<p>Excluir <b>${esc(agName(id))}</b>? O bot para de responder e os links deixam de funcionar. Vendas antigas ficam no histórico.</p>`,`<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn gold" style="background:var(--red);border-color:var(--red);color:#fff" onclick="S.agents=S.agents.filter(a=>a.id!=='${id}');save();closeModal();render();toast('Agente excluído')">Excluir</button>`)}
 
 // produtos (planos e packs)
 function editProducts(id){
@@ -651,33 +652,31 @@ function addPack(id){const a=S.agents.find(x=>x.id===id);const v=Math.round(pars
 function rmProd(id,k,pid){const a=S.agents.find(x=>x.id===id);a[k]=a[k].filter(p=>p.id!==pid);save();editProducts(id);render()}
 
 // ---------- Wizard: criar agente ----------
-function startWizard(){UI.wiz={step:1,method:'conta',platform:'telegram',phone:'',code:'',codeSent:false,token:'',accountId:S.accounts[0]?.id||'',name:'',username:'',mode:'roteiro',channelId:'',newChannel:'',plans:[{name:'Mensal',period:'month',price:''}],packs:[],opening:defaultFlow().abertura.text};go('wizard')}
+function startWizard(){UI.wiz={agentId:uid('ag'),botId:null,step:1,method:'conta',platform:'telegram',phone:'',code:'',codeSent:false,token:'',accountId:S.accounts[0]?.id||'',name:'',username:'',mode:'roteiro',channelId:'',newChannel:'',plans:[{name:'Mensal',period:'month',price:''}],packs:[],opening:defaultFlow().abertura.text};go('wizard')}
 PAGES.wizard=()=>{
   if(!UI.wiz)startWizard();const w=UI.wiz;
   const names=['Canal','Agente','Acessos','Produtos','Fluxo'];
   let body='';
   if(w.step===1)body=`
    <div class="field"><label class="f">Plataforma</label><div class="grid g2">
-    <div class="choice ${w.platform==='telegram'?'on':''}" onclick="UI.wiz.platform='telegram';render()"><div class="iconbox">${ic('tg')}</div><b>Telegram</b><p>Bot + canal privado. Botões inline e entrega automática do acesso.</p></div>
-    <div class="choice ${w.platform==='whatsapp'?'on':''}" onclick="UI.wiz.platform='whatsapp';render()"><span class="badge gold">Novo</span><div class="iconbox">${ic('wa')}</div><b>WhatsApp</b><p>API oficial (Cloud API). Botões de resposta ou lista com mais de 3 opções.</p></div></div></div>
-   <div class="field"><label class="f">Como você quer criar o agente?</label><div class="grid g2">
-    <div class="choice ${w.method==='conta'?'on':''}" onclick="UI.wiz.method='conta';render()"><span class="badge gold">Recomendado</span><div class="iconbox">${ic('shield')}</div><b>Conectar minha conta</b><p>${w.platform==='telegram'?'Conecto meu Telegram e o bot e o canal são criados em meu nome.':'Conecto meu número pelo cadastro incorporado da Meta.'}</p></div>
-    <div class="choice ${w.method==='token'?'on':''}" onclick="UI.wiz.method='token';render()"><span class="badge">Avançado</span><div class="iconbox">${ic('key')}</div><b>Tenho um token</b><p>${w.platform==='telegram'?'Já tenho um bot no @BotFather e colo o token.':'Já tenho o token da Cloud API e o ID do número.'}</p></div></div></div>
-   ${w.method==='conta'?(S.accounts.filter(a=>a.type===w.platform).length?`<div class="field"><label class="f">Conta conectada</label><select class="inp" onchange="UI.wiz.accountId=this.value">${S.accounts.filter(a=>a.type===w.platform).map(a=>`<option value="${a.id}" ${w.accountId===a.id?'selected':''}>${esc(a.label)} · ${esc(a.phone)}</option>`).join('')}</select><div class="hint">Ou <a href="#" onclick="event.preventDefault();connectAccount('${w.platform}',true)">conecte outra conta</a>.</div></div>`
-     :`<div class="card" style="background:var(--panel2)"><h3>Conectar sua conta ${w.platform==='telegram'?'do Telegram':'do WhatsApp'}</h3><p class="muted small" style="margin:4px 0 12px">Informe o número com DDI. Enviaremos um código de confirmação.</p>
-       <div class="row"><select class="inp" style="width:130px"><option>🇧🇷 +55</option><option>🇵🇹 +351</option><option>🇺🇸 +1</option></select><input class="inp" style="flex:1" placeholder="74 99999-9999" value="${esc(w.phone)}" oninput="UI.wiz.phone=this.value"><button class="btn gold" onclick="if(!UI.wiz.phone)return toast('Informe o número');UI.wiz.codeSent=true;render()">Enviar código</button></div>
-       ${w.codeSent?`<div class="row" style="margin-top:10px"><input class="inp" style="width:160px" placeholder="Código (5 dígitos)" oninput="UI.wiz.code=this.value"><button class="btn" onclick="wizConnect()">Confirmar</button></div>`:''}
-       <p class="hint" style="margin-top:10px">🔒 A sessão fica criptografada (AES-256) e você pode revogar quando quiser.</p></div>`)
-     :`<div class="field"><label class="f">${w.platform==='telegram'?'Token do bot (@BotFather)':'Token permanente da Cloud API'}</label><input class="inp" placeholder="${w.platform==='telegram'?'123456789:AAH…':'EAAG…'}" value="${esc(w.token)}" oninput="UI.wiz.token=this.value"></div>`}`;
+    <div class="choice ${w.platform==='telegram'?'on':''}" onclick="UI.wiz.platform='telegram';render()"><span class="badge gold">Recomendado</span><div class="iconbox">${ic('tg')}</div><b>Telegram</b><p>Bot oficial e gratuito, canal privado e entrega automática do acesso.</p></div>
+    <div class="choice ${w.platform==='whatsapp'?'on':''}" onclick="UI.wiz.platform='whatsapp';render()"><span class="badge">Não oficial</span><div class="iconbox">${ic('wa')}</div><b>WhatsApp</b><p>Seu número conectado por QR Code (Evolution API). Opções numeradas no lugar dos botões.</p></div></div></div>
+   ${w.platform==='telegram'?(w.botId?`<div class="banner" style="border-color:rgba(43,212,125,.4);background:var(--greenbg)"><span>✅ Bot <b>@${esc(w.username)}</b> conectado. Clique em Avançar.</span><a class="btn sm" href="https://t.me/${esc(w.username)}" target="_blank" rel="noopener">Abrir no Telegram</a></div>`:`<div class="card" style="background:var(--panel2)"><h3>Conectar o bot</h3>
+      <ol style="padding-left:18px;margin:8px 0 12px" class="small"><li>Abra o <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> no Telegram e envie <b>/newbot</b>.</li><li>Escolha o nome e o usuário (precisa terminar em <b>bot</b>).</li><li>Cole aqui o <b>token</b> que ele enviar.</li></ol>
+      <input class="inp" placeholder="123456789:AAH..." value="${esc(w.token)}" oninput="UI.wiz.token=this.value" autocomplete="off"><p class="hint">🔒 O token fica guardado só no servidor.</p></div>`)
+   :(w.botId?`<div class="banner" style="border-color:rgba(43,212,125,.4);background:var(--greenbg)"><span>✅ WhatsApp ${w.waOpen?'conectado':'aguardando a leitura do QR Code'}.</span></div><div id="waqr" style="text-align:center"></div>`:(LIVE.secrets?.evolution?`<div class="card" style="background:var(--panel2)"><h3>Conectar o número</h3><p class="muted small" style="margin:6px 0 12px">Clique em Avançar para gerar o QR Code e leia com o WhatsApp do número que vai atender.</p><div class="banner"><span>⚠️ Use um número dedicado: conexão não oficial pode ser bloqueada pelo WhatsApp se disparar demais.</span></div></div>`
+      :`<div class="banner"><span>Para usar o WhatsApp, configure antes a <b>Evolution API</b> em Integrações.</span><button class="btn sm" onclick="go('integracoes')">Ir para Integrações</button></div>`))}`;
   if(w.step===2)body=`
    <div class="grid g2"><div class="field"><label class="f">Nome do agente</label><input class="inp" value="${esc(w.name)}" oninput="UI.wiz.name=this.value" placeholder="Ex.: Mentoria Tráfego Pago"></div>
-   <div class="field"><label class="f">${w.platform==='telegram'?'Usuário do bot (termina em _bot)':'Número do WhatsApp'}</label><input class="inp" value="${esc(w.username)}" oninput="UI.wiz.username=this.value" placeholder="${w.platform==='telegram'?'d10mentoria_bot':'5574999999999'}"></div></div>
+   <div class="field"><label class="f">Bot conectado</label><input class="inp" value="${w.platform==='telegram'?'@'+esc(w.username):'WhatsApp (QR Code)'}" disabled></div></div>
    <label class="f">Como o agente vende?</label><div class="grid g2">
     <div class="choice ${w.mode==='roteiro'?'on':''}" onclick="UI.wiz.mode='roteiro';render()"><span class="badge">Taxa 5%</span><div class="iconbox">${ic('flow')}</div><b>Roteiro</b><p>Sequência fixa: abertura, lembrete, order bump, recuperação e pós-venda.</p></div>
     <div class="choice ${w.mode==='ia'?'on':''}" onclick="UI.wiz.mode='ia';render()"><span class="badge gold">Taxa 10%</span><div class="iconbox">${ic('spark')}</div><b>IA Agente</b><p>Uma IA conversa livremente, quebra objeções e conduz a pessoa até o Pix.</p></div></div>`;
   if(w.step===3)body=`<p class="muted" style="margin-bottom:12px">Para onde o agente leva o cliente depois da compra? ${w.platform==='telegram'?'No Telegram, usamos canais privados com link de convite único por comprador.':'No WhatsApp, o acesso é um grupo ou uma área de membros com link.'}</p>
-   <div class="field"><label class="f">Destino existente</label><select class="inp" onchange="UI.wiz.channelId=this.value"><option value="">— Criar um novo destino —</option>${S.channels.filter(c=>c.type===w.platform).map(c=>`<option value="${c.id}" ${w.channelId===c.id?'selected':''}>${esc(c.name)} · ${c.members} membros</option>`).join('')}</select></div>
-   ${w.channelId?'':`<div class="field"><label class="f">Nome do novo ${w.platform==='telegram'?'canal privado':'grupo'}</label><input class="inp" value="${esc(w.newChannel)}" oninput="UI.wiz.newChannel=this.value" placeholder="Ex.: Mentoria — Área VIP"></div>`}
+   <div class="card" style="background:var(--panel2);margin-bottom:12px"><h3>Vincular o canal${w.platform==='whatsapp'?'/grupo':''}</h3><ol style="padding-left:18px;margin:6px 0 10px" class="small">${w.platform==='telegram'?`<li>Crie um canal privado no Telegram (ou use um que já tem).</li><li>Adicione <b>@${esc(w.username)}</b> como <b>administrador</b> com permissão de <b>convidar usuários</b> e <b>banir usuários</b>.</li><li>Clique em Atualizar: o canal aparece na lista abaixo.</li>`:`<li>No WhatsApp conectado, crie o grupo e deixe o número como administrador.</li><li>Clique em Atualizar para buscar os grupos.</li>`}</ol>
+    <div class="between"><span class="small muted">${discoveredChats(w.platform).length} canal(is) encontrado(s)</span><button class="btn sm" onclick="refreshChats()">↻ Atualizar</button></div></div>
+   <div class="field"><label class="f">Destino</label><select class="inp" onchange="UI.wiz.channelId=this.value"><option value="">— Escolha —</option>${discoveredChats(w.platform).map(c=>`<option value="chat:${esc(c.chat_id)}" ${w.channelId==='chat:'+c.chat_id?'selected':''}>📡 ${esc(c.title)} (${c.is_admin?'bot é admin':'bot SEM admin'})</option>`).join('')}${S.channels.filter(c=>c.type===w.platform).map(c=>`<option value="${c.id}" ${w.channelId===c.id?'selected':''}>${esc(c.name)}${c.chatId?' ✓':' (sem vínculo)'}</option>`).join('')}<option value="__depois" ${w.channelId==='__depois'?'selected':''}>Vincular depois</option></select></div>
+
    <label class="check"><input type="checkbox" checked> Remover automaticamente quem não renovar o plano</label>
    <label class="check"><input type="checkbox" checked> Avisar 3 dias antes do vencimento com botão de renovação</label>`;
   if(w.step===4)body=`<h3 style="margin-bottom:8px">Planos</h3>${w.plans.map((p,i)=>`<div class="grid" style="grid-template-columns:2fr 1.3fr 1fr auto;gap:8px;margin-bottom:8px">
@@ -698,21 +697,26 @@ PAGES.wizard=()=>{
   <button class="btn gold" onclick="wizNext()">${w.step===5?'Criar agente':'Avançar'}</button></div></div>`;
 };
 function wizConnect(){const w=UI.wiz;if((w.code||'').length<4)return toast('Código inválido');const a={id:uid('acc'),type:w.platform,label:'Conta '+(S.accounts.length+1),phone:'+55 '+w.phone,status:'ok',created:Date.now()};S.accounts.push(a);w.accountId=a.id;save();toast('Conta conectada');render()}
+async function wizConnectBot(){const w=UI.wiz;const btn=[...document.querySelectorAll('.btn.gold')].pop();if(btn){btn.disabled=true;btn.textContent='Conectando…'}
+  try{if(w.platform==='telegram'){if(!w.token||w.token.length<20)throw new Error('Cole o token do @BotFather');const r=await api('connect_telegram',{token:w.token.trim(),agentId:w.agentId});w.botId=r.botId;w.username=r.username;if(!w.name)w.name=r.name;await loadLive();toast('Bot @'+r.username+' conectado!');w.step=2}
+   else{if(!LIVE.secrets?.evolution)throw new Error('Configure a Evolution API em Integrações');const r=await api('connect_whatsapp',{agentId:w.agentId,label:w.name||'WhatsApp'});w.botId=r.botId;UI._waBot=r.botId;render();showQr(r.qr);
+     (async()=>{for(let i=0;i<40&&UI.wiz&&UI.wiz.botId===r.botId&&!UI.wiz.waOpen;i++){await new Promise(z=>setTimeout(z,4000));try{const q=await api('whatsapp_qr',{botId:r.botId});if(q.state==='open'){UI.wiz.waOpen=true;await loadLive();toast('WhatsApp conectado!');render();break}if(q.qr)showQr(q.qr)}catch(e){}}})();return}
+   render()}catch(e){toast(e.message);if(btn){btn.disabled=false;btn.textContent='Avançar'}}}
 function wizNext(){
   const w=UI.wiz;
-  if(w.step===1){if(w.method==='conta'&&!S.accounts.some(a=>a.type===w.platform))return toast('Conecte sua conta primeiro');if(w.method==='token'&&w.token.length<10)return toast('Cole um token válido');if(!w.accountId||S.accounts.find(a=>a.id===w.accountId)?.type!==w.platform)w.accountId=S.accounts.find(a=>a.type===w.platform)?.id||''}
-  if(w.step===2&&(!w.name||!w.username))return toast('Preencha nome e usuário');
-  if(w.step===3&&!w.channelId&&!w.newChannel)return toast('Escolha ou crie um destino');
+  if(w.step===1&&!w.botId){return wizConnectBot()}
+  if(w.step===2&&!w.name)return toast('Dê um nome ao agente');
+  if(w.step===3&&!w.channelId)return toast('Escolha o destino ou "Vincular depois"');
   if(w.step===4&&!w.plans.some(p=>p.name&&p.price))return toast('Cadastre pelo menos um plano com preço');
   if(w.step<5){w.step++;return render()}
-  let chId=w.channelId;
-  if(!chId){const c={id:uid('ch'),name:w.newChannel,type:w.platform,members:0,accountId:w.accountId,status:'ativo'};S.channels.push(c);chId=c.id}
+  let chId=w.channelId==='__depois'?'':w.channelId;
+  if(chId.startsWith('chat:'))chId=useChat(chId.slice(5)).id;
   const f=defaultFlow();f.abertura.text=w.opening;
-  const ag={id:uid('ag'),name:w.name,username:w.username.replace('@',''),accountId:w.accountId,platform:w.platform,mode:w.mode,status:'ativo',created:Date.now(),flow:f,ia:defaultIA(),
+  const ag={id:w.agentId,botId:w.botId,name:w.name,username:(w.username||'').replace('@',''),accountId:'',platform:w.platform,mode:w.mode,status:'ativo',created:Date.now(),flow:f,ia:defaultIA(),
     plans:w.plans.filter(p=>p.name&&p.price).map(p=>({id:uid('pl'),name:p.name,period:p.period,price:Math.round(parseFloat(p.price)*100),channelId:chId})),
     packs:w.packs.filter(p=>p.name&&p.price).map(p=>({id:uid('pk'),name:p.name,price:Math.round(parseFloat(p.price)*100)})),affiliate:{open:false,commission:30,approval:'manual'}};
   ag.flow.abertura.buttons=ag.plans.map(p=>({id:uid('b'),type:'plan',ref:p.id,label:`${p.name} — ${brl(p.price)}`}));
-  S.agents.push(ag);S.notifs.unshift({t:Date.now(),text:`Agente criado: ${ag.name}`});save();UI.wiz=null;UI.flowAgent=ag.id;toast('Agente criado! Ajuste o fluxo de vendas.');go('fluxos');
+  S.agents.push(ag);S.notifs.unshift({t:Date.now(),text:`Agente criado: ${ag.name}`});save();syncMirror();UI.wiz=null;UI.flowAgent=ag.id;toast('Agente criado! Ajuste o fluxo de vendas.');go('fluxos');
 }
 
 // ---------- Fluxos ----------
@@ -941,22 +945,31 @@ function qr(seed){let h='';let x=0;for(const c of seed)x=(x*31+c.charCodeAt(0))>
   return `<svg viewBox="0 0 150 150" fill="#111">${h}</svg>`}
 
 // ---------- Conversas ----------
+const allConvos=()=>LIVE.convos.length||!S.demo?liveConvos():S.convos;
 PAGES.conversas=()=>{
-  const list=S.convos.filter(c=>UI.convoFilter==='todas'||(UI.convoFilter==='atencao'&&c.attention)||c.handler===UI.convoFilter).sort((a,b)=>b.updated-a.updated);
-  const cur=S.convos.find(c=>c.id===UI.convo);
+  const src=allConvos();
+  const list=src.filter(c=>UI.convoFilter==='todas'||(UI.convoFilter==='atencao'&&c.attention)||c.handler===UI.convoFilter).sort((a,b)=>b.updated-a.updated);
+  const cur=src.find(c=>c.id===UI.convo);
   return banners()+`<div class="between" style="margin-bottom:14px"><div><h1>Conversas</h1><p class="muted">O que seus agentes estão conversando com os clientes, ao vivo. Assuma quando quiser.</p></div>
    <div class="tabs">${[['atencao','Precisa de atenção'],['todas','Todas'],['ia','IA'],['voce','Você'],['ninguem','Sem ninguém']].map(([k,l])=>`<button class="${UI.convoFilter===k?'on':''}" onclick="UI.convoFilter='${k}';render()">${l}</button>`).join('')}</div></div>
-  <div class="card pad0 chat"><div class="clist">${list.length?list.map(c=>`<div class="citem ${c.id===UI.convo?'on':''}" onclick="UI.convo='${c.id}';render()"><div class="av" style="width:38px;height:38px">${initials(c.leadName)}</div><div style="min-width:0;flex:1"><div class="nm"><b style="font-size:13px">${esc(c.leadName)}</b><span class="dim small">${fmtTime(c.updated)}</span></div><p>${esc(c.msgs.at(-1)?.text||'')}</p>
-   <div class="row" style="gap:5px;margin-top:4px">${c.attention?'<span class="badge red">atenção</span>':''}<span class="badge ${c.handler==='ia'?'gold':c.handler==='voce'?'blue':''}">${{ia:'IA',voce:'Você',ninguem:'Sem ninguém'}[c.handler]}</span><span class="dim small">${esc(agName(c.agentId))}</span></div></div></div>`).join(''):`<div class="empty">Nenhuma conversa encontrada.</div>`}</div>
+  <div class="card pad0 chat"><div class="clist">${list.length?list.map(c=>`<div class="citem ${c.id===UI.convo?'on':''}" onclick="openConvo('${c.id}')"><div class="av" style="width:38px;height:38px">${initials(c.leadName)}</div><div style="min-width:0;flex:1"><div class="nm"><b style="font-size:13px">${esc(c.leadName)}</b><span class="dim small">${fmtTime(c.updated)}</span></div><p>${esc(c.msgs.at(-1)?.text||'')}</p>
+   <div class="row" style="gap:5px;margin-top:4px">${c.attention?'<span class="badge red">atenção</span>':''}<span class="badge ${c.handler==='ia'?'gold':c.handler==='voce'?'blue':''}">${{ia:'Bot/IA',voce:'Você',ninguem:'Sem ninguém'}[c.handler]}</span><span class="dim small">${esc(agName(c.agentId))}</span></div></div></div>`).join(''):`<div class="empty">${LIVE.bots.length?'Nenhuma conversa ainda. Mande /start para o seu bot para testar.':'Nenhuma conversa. Conecte um bot em Agentes ou Minhas Contas.'}</div>`}</div>
    <div class="cview">${cur?`<div class="between" style="padding:12px 18px;border-bottom:1px solid var(--line)"><div class="row"><div class="av">${initials(cur.leadName)}</div><div><b>${esc(cur.leadName)}</b><div class="dim small">${esc(agName(cur.agentId))}</div></div></div>
-     <div class="row">${cur.handler!=='voce'?`<button class="btn sm gold" onclick="setHandler('voce')">Assumir conversa</button>`:`<button class="btn sm" onclick="setHandler('ia')">Devolver para a IA</button>`}${cur.attention?`<button class="btn sm" onclick="S.convos.find(c=>c.id===UI.convo).attention=false;save();render()">Resolver</button>`:''}</div></div>
+     <div class="row">${cur.handler!=='voce'?`<button class="btn sm gold" onclick="setHandler('voce')">Assumir conversa</button>`:`<button class="btn sm" onclick="setHandler('ia')">Devolver para a IA</button>`}${cur.attention?`<button class="btn sm" onclick="resolveConvo()">Resolver</button>`:''}</div></div>
      <div class="msgs" id="cmsgs">${cur.msgs.map(m=>`<div class="bub ${m.from==='lead'?'in':'out'}" style="${m.from==='lead'?'background:var(--panel2)':m.from==='voce'?'background:#3A2F14':'background:#1D2B3A'}">${m.from!=='lead'?`<span class="small" style="display:block;color:${m.from==='voce'?'var(--gold)':'#7FA9D6'};font-weight:600">${m.from==='voce'?'Você':'Agente'}</span>`:''}${md(m.text)}<span class="t">${fmtTime(m.t)}</span></div>`).join('')}</div>
      <div class="composer" style="background:var(--panel2)"><input id="cin" class="inp" placeholder="${cur.handler==='voce'?'Responder como você…':'Assuma a conversa para responder'}" ${cur.handler==='voce'?'':'disabled'} onkeydown="if(event.key==='Enter')sendConvo()"><button class="btn gold sm" onclick="sendConvo()">${ic('send',14)}</button></div>`
      :`<div class="empty" style="margin:auto">${ic('chat',28)}<b style="margin-top:10px">Selecione uma conversa</b><p>Escolha alguém na lista para acompanhar em tempo real.</p></div>`}</div></div>`;
 };
 AFTER.conversas=()=>{const m=$('#cmsgs');if(m)m.scrollTop=m.scrollHeight};
-function setHandler(h){const c=S.convos.find(c=>c.id===UI.convo);c.handler=h;if(h==='voce')c.attention=false;save();render();toast(h==='voce'?'Você assumiu — a IA parou de responder nesta conversa':'Conversa devolvida para a IA')}
-function sendConvo(){const t=val('cin');if(!t)return;const c=S.convos.find(c=>c.id===UI.convo);c.msgs.push({from:'voce',text:t,t:Date.now()});c.updated=Date.now();save();render()}
+async function openConvo(id){UI.convo=id;if(LIVE.convos.some(c=>c.id===id)){await loadMsgs(id);const c=LIVE.convos.find(c=>c.id===id)}render()}
+async function setHandler(h){const lc=LIVE.convos.find(c=>c.id===UI.convo);
+  if(lc){const ag=S.agents.find(a=>a.id===lc.agent_id);const v=h==='voce'?'humano':(ag?.mode==='ia'?'ia':'bot');const {error}=await CLOUD.sb.from('conversations').update({handler:v,attention:h==='voce'?false:lc.attention}).eq('id',lc.id);if(error)return toast(error.message);lc.handler=v;if(h==='voce')lc.attention=false}
+  else{const c=S.convos.find(c=>c.id===UI.convo);c.handler=h;if(h==='voce')c.attention=false;save()}
+  render();toast(h==='voce'?'Você assumiu: o bot parou de responder nesta conversa':'Conversa devolvida para o bot')}
+async function resolveConvo(){const lc=LIVE.convos.find(c=>c.id===UI.convo);if(lc){await CLOUD.sb.from('conversations').update({attention:false}).eq('id',lc.id);lc.attention=false}else{S.convos.find(c=>c.id===UI.convo).attention=false;save()}render()}
+async function sendConvo(){const t=val('cin');if(!t)return;const lc=LIVE.convos.find(c=>c.id===UI.convo);
+  if(lc){$('#cin').value='';try{await api('send_message',{leadId:lc.lead_id,text:t});await loadMsgs(lc.id);render()}catch(e){toast(e.message)}return}
+  const c=S.convos.find(c=>c.id===UI.convo);c.msgs.push({from:'voce',text:t,t:Date.now()});c.updated=Date.now();save();render()}
 
 // ---------- Relatórios ----------
 PAGES.relatorios=()=>{
@@ -991,11 +1004,14 @@ function exportCSV(){const rows=[['data','agente','produto','tipo','valor','stat
   modal('Exportar vendas (CSV)',`<p class="muted" style="margin-bottom:10px">${S.orders.length} pedidos. Copie e cole numa planilha (Excel ou Google Sheets).</p><textarea class="inp" style="min-height:220px;font-family:ui-monospace,Menlo,monospace;font-size:11px" readonly>${esc(csv)}</textarea>`,`<button class="btn gold" onclick="try{navigator.clipboard.writeText(window._csv).then(()=>toast('CSV copiado'),()=>toast('Selecione o texto e copie'))}catch(e){toast('Selecione o texto e copie')}">${ic('copy')}Copiar CSV</button>`,'lg')}
 
 // ---------- Minhas Contas ----------
-PAGES.contas=()=>banners()+`<div class="between" style="margin-bottom:16px"><div><h1>Minhas Contas</h1><p class="muted">Conecte Telegram e WhatsApp para criar bots, canais e grupos em seu nome.</p></div><div class="row"><button class="btn" onclick="connectAccount('whatsapp')">${ic('wa')}Conectar WhatsApp</button><button class="btn gold" onclick="connectAccount('telegram')">${ic('tg')}Conectar Telegram</button></div></div>
- <div class="card pad0" style="margin-bottom:14px">${S.accounts.length?`<table><thead><tr><th>Conta</th><th>Plataforma</th><th>Número</th><th>Agentes</th><th>Status</th><th></th></tr></thead><tbody>${S.accounts.map(a=>`<tr><td><b>${esc(a.label)}</b></td><td>${a.type==='telegram'?'Telegram':'WhatsApp (Cloud API)'}</td><td class="muted">${esc(a.phone)}</td><td>${S.agents.filter(g=>g.accountId===a.id).length}</td><td><span class="badge green"><i class="dot"></i>Conectada</span></td><td style="text-align:right"><button class="btn ghost sm red" onclick="S.accounts=S.accounts.filter(x=>x.id!=='${a.id}');save();render();toast('Sessão revogada')">Revogar</button></td></tr>`).join('')}</tbody></table>`
- :empty('shield','Nenhuma conta conectada','Conecte seu Telegram para criarmos o bot e o canal, ou cole o token de um bot do @BotFather ao criar o agente.',`<button class="btn gold" onclick="connectAccount('telegram')">Conectar Telegram</button>`)}</div>
- <h2 style="margin-bottom:10px">Segurança e limites</h2><div class="grid g3">
- ${[['shield','Sessões criptografadas','Tokens e sessões guardados com AES-256. Só você revoga.'],['bell','Detecção de risco','Avisamos na hora se uma conta receber sinal de bloqueio ou limite.'],['zap','Reconexão automática','Se a sessão cair, tentamos restabelecer antes de pausar o bot.']].map(([i,t,d])=>`<div class="card"><div class="iconbox" style="margin-bottom:10px">${ic(i)}</div><h3>${t}</h3><p class="muted small">${d}</p></div>`).join('')}</div>`;
+PAGES.contas=()=>banners()+`<div class="between" style="margin-bottom:16px"><div><h1>Minhas Contas</h1><p class="muted">Bots do Telegram e números de WhatsApp conectados aos seus agentes.</p></div><div class="row"><button class="btn" onclick="connectWhatsApp()">${ic('wa')}Conectar WhatsApp</button><button class="btn gold" onclick="S.agents.length?connectTelegram():startWizard()">${ic('tg')}Conectar bot do Telegram</button></div></div>
+ <div class="card pad0" style="margin-bottom:14px">${LIVE.bots.length?`<table><thead><tr><th>Bot / número</th><th>Plataforma</th><th>Agente</th><th>Canais vistos</th><th>Status</th><th></th></tr></thead><tbody>${LIVE.bots.map(b=>`<tr><td><b>${b.platform==='telegram'?'@'+esc(b.username):esc(b.display_name||'WhatsApp')}</b>${b.platform==='telegram'?`<div class="dim small">${esc(b.display_name||'')}</div>`:''}</td><td>${b.platform==='telegram'?'Telegram (oficial)':'WhatsApp (Evolution)'}</td>
+   <td><select class="inp" style="width:200px;padding:5px 8px" onchange="api('link_agent',{botId:'${b.id}',agentId:this.value}).then(loadLive).then(()=>toast('Agente vinculado'))">${S.agents.map(a=>`<option value="${a.id}" ${a.id===b.agent_id?'selected':''}>${esc(a.name)}</option>`).join('')}${S.agents.some(a=>a.id===b.agent_id)?'':'<option selected>— escolha —</option>'}</select></td>
+   <td>${LIVE.chats.filter(c=>c.bot_id===b.id).length}</td><td><span class="badge ${b.status==='ativo'?'green':b.status==='conectando'?'gold':'red'}"><i class="dot"></i>${esc(b.status)}</span></td>
+   <td style="text-align:right;white-space:nowrap"><button class="btn ghost sm" onclick="botStatus('${b.id}')">Verificar</button>${b.platform==='whatsapp'&&b.status!=='ativo'?`<button class="btn ghost sm" onclick="UI._waBot='${b.id}';modal('Ler QR Code','<div id=waqr style=text-align:center></div>');api('whatsapp_qr',{botId:'${b.id}'}).then(r=>{showQr(r.qr);pollWa('${b.agent_id||''}')}).catch(e=>toast(e.message))">QR Code</button>`:''}<button class="btn ghost sm red" onclick="disconnectBot('${b.id}')">Desconectar</button></td></tr>`).join('')}</tbody></table>`
+ :empty('shield','Nenhum bot conectado','Crie um bot no @BotFather e cole o token, ou conecte um número de WhatsApp por QR Code.',`<button class="btn gold" onclick="S.agents.length?connectTelegram():startWizard()">Conectar bot do Telegram</button>`)}</div>
+ <h2 style="margin-bottom:10px">Segurança</h2><div class="grid g3">
+ ${[['shield','Tokens só no servidor','O navegador nunca recebe o token do bot nem as chaves de pagamento depois de salvos.'],['bell','Webhook assinado','Cada bot tem um segredo próprio: mensagens falsas para o seu bot são recusadas.'],['zap','Fila a cada minuto','Lembretes, recuperação de Pix, posts, mailing e vencimentos rodam sozinhos no servidor.']].map(([i,t,d])=>`<div class="card"><div class="iconbox" style="margin-bottom:10px">${ic(i)}</div><h3>${t}</h3><p class="muted small">${d}</p></div>`).join('')}</div>`;
 function connectAccount(type,fromWiz){
   modal(type==='telegram'?'Conectar Telegram':'Conectar WhatsApp',type==='telegram'?`<p class="muted" style="margin-bottom:12px">Esta é sua conta pessoal. Informe o número com DDI; enviaremos um código pelo Telegram.</p>
    <div class="field"><label class="f">Nome da conta</label><input class="inp" id="cl" value="Conta ${S.accounts.length+1}"></div><div class="field"><label class="f">Número</label><input class="inp" id="cp" placeholder="+55 74 99999-9999"></div><div class="field"><label class="f">Código recebido</label><input class="inp" id="cc" placeholder="12345"></div>`
@@ -1009,11 +1025,12 @@ PAGES.canais=()=>{const f=UI.chFilter||'todos';const list=S.channels.filter(c=>f
  return banners()+`<div class="between" style="margin-bottom:16px"><div><h1>Canais & Grupos</h1><p class="muted">Destinos privados para onde o agente leva o cliente depois da compra.</p></div><button class="btn gold" onclick="newChannel()">${ic('plus')}Novo destino</button></div>
  <div class="grid g3" style="margin-bottom:14px">${kpi('Destinos',S.channels.length,num(S.channels.reduce((s,c)=>s+c.members,0))+' membros no total')}${kpi('Membros ativos',num(S.channels.reduce((s,c)=>s+c.members,0)),'em todos os destinos')}${kpi('Sem agente',S.channels.filter(c=>!S.agents.some(a=>a.plans.some(p=>p.channelId===c.id))).length,'precisam de vínculo')}</div>
  <div class="tabs" style="margin-bottom:12px">${[['todos','Todos'],['telegram','Telegram'],['whatsapp','WhatsApp'],['sem','Sem agente']].map(([k,l])=>`<button class="${f===k?'on':''}" onclick="UI.chFilter='${k}';render()">${l}</button>`).join('')}</div>
- <div class="card pad0">${list.length?`<table><thead><tr><th>Destino</th><th>Tipo</th><th>Membros</th><th>Agentes vinculados</th><th>Conta</th><th>Status</th><th></th></tr></thead><tbody>${list.map(c=>{const ags=S.agents.filter(a=>a.plans.some(p=>p.channelId===c.id));return`<tr><td><b>${esc(c.name)}</b></td><td>${c.type==='telegram'?'Canal privado':'Grupo WhatsApp'}</td><td>${num(c.members)}</td><td>${ags.map(a=>`<span class="badge">${esc(a.name)}</span>`).join(' ')||'<span class="badge red">sem agente</span>'}</td><td class="muted">${esc(S.accounts.find(a=>a.id===c.accountId)?.label||'—')}</td><td><span class="badge green"><i class="dot"></i>${esc(c.status)}</span></td><td style="text-align:right"><button class="btn ghost sm red" onclick="S.channels=S.channels.filter(x=>x.id!=='${c.id}');save();render()">${ic('trash',14)}</button></td></tr>`}).join('')}</tbody></table>`:empty('users','Nenhum destino ainda','Crie um canal privado ou grupo para entregar o acesso.')}</div>`};
-function newChannel(){modal('Novo destino',`<div class="field"><label class="f">Nome</label><input class="inp" id="chn" placeholder="Área VIP"></div><div class="field"><label class="f">Tipo</label><select class="inp" id="cht"><option value="telegram">Canal privado do Telegram</option><option value="whatsapp">Grupo do WhatsApp</option></select></div>
- <div class="field"><label class="f">Conta</label><select class="inp" id="cha">${S.accounts.map(a=>`<option value="${a.id}">${esc(a.label)}</option>`).join('')}</select></div>
- <div class="card" style="background:var(--panel2)"><h3>Usando o bot via token?</h3><ol style="padding-left:18px;margin-top:6px" class="small"><li>Crie um canal ou grupo no Telegram (pode ser privado).</li><li>Adicione o bot como administrador com as permissões <b>Convidar usuários via link</b> e <b>Banir usuários</b>.</li><li>O canal aparece aqui automaticamente: clique em <b>Usar este canal</b>.</li></ol><p class="hint">Com conta conectada, criamos o canal por você e colocamos o bot como admin.</p></div>`,
- `<button class="btn gold" onclick="if(!val('chn'))return toast('Dê um nome');S.channels.push({id:uid('ch'),name:val('chn'),type:val('cht'),members:0,accountId:val('cha'),status:'ativo'});save();closeModal();render();toast('Destino criado')">Criar</button>`)}
+ <div class="card pad0">${list.length?`<table><thead><tr><th>Destino</th><th>Tipo</th><th>Membros</th><th>Agentes vinculados</th><th>Telegram/WhatsApp</th><th>Status</th><th></th></tr></thead><tbody>${list.map(c=>{const ags=S.agents.filter(a=>a.plans.some(p=>p.channelId===c.id));return`<tr><td><b>${esc(c.name)}</b></td><td>${c.type==='telegram'?'Canal privado':'Grupo WhatsApp'}</td><td>${num(c.members)}</td><td>${ags.map(a=>`<span class="badge">${esc(a.name)}</span>`).join(' ')||'<span class="badge red">sem agente</span>'}</td><td>${c.chatId?'<span class="badge green">vinculado ✓</span>':'<span class="badge red">sem vínculo</span>'}</td><td><span class="badge ${c.status==='ativo'?'green':'gold'}"><i class="dot"></i>${esc(c.status)}</span></td><td style="text-align:right"><button class="btn ghost sm red" onclick="S.channels=S.channels.filter(x=>x.id!=='${c.id}');save();render()">${ic('trash',14)}</button></td></tr>`}).join('')}</tbody></table>`:empty('users','Nenhum destino ainda','Crie um canal privado ou grupo para entregar o acesso.')}</div>`};
+function newChannel(){const list=discoveredChats();
+ modal('Novo destino',`<div class="card" style="background:var(--panel2);margin-bottom:12px"><h3>Como vincular</h3><ol style="padding-left:18px;margin-top:6px" class="small"><li><b>Telegram:</b> crie o canal/grupo privado e adicione seu bot como <b>administrador</b> com as permissões <b>Convidar usuários via link</b> e <b>Banir usuários</b>.</li><li><b>WhatsApp:</b> crie o grupo com o número conectado como administrador.</li><li>Clique em <b>Atualizar</b>: o canal aparece abaixo para você usar.</li></ol></div>
+  <div class="between" style="margin-bottom:8px"><h3>Canais e grupos encontrados</h3><button class="btn sm" onclick="refreshChats().then(newChannel)">↻ Atualizar</button></div>
+  ${list.length?`<ul class="list">${list.map(c=>`<li><span>${c.type==='group'||c.type==='supergroup'?'👥':'📢'} <b>${esc(c.title)}</b> <span class="dim small">${c.members?c.members+' membros · ':''}${c.is_admin?'bot é admin':'⚠ bot não é admin'}</span></span><button class="btn sm gold" onclick="useChat('${esc(c.chat_id)}');closeModal();render()">Usar este canal</button></li>`).join('')}</ul>`:'<p class="muted small">Nenhum canal novo encontrado ainda. Adicione o bot como administrador e clique em Atualizar.</p>'}`,'');}
+
 
 // ---------- Galeria ----------
 PAGES.galeria=()=>{
@@ -1045,7 +1062,7 @@ function uploadFiles(files,toFlow){
 PAGES.publicacoes=()=>{
   const now=new Date();if(!UI.calMonth)UI.calMonth=[now.getFullYear(),now.getMonth()];const[y,mo]=UI.calMonth;
   const first=new Date(y,mo,1).getDay(),days=new Date(y,mo+1,0).getDate();
-  const cnt=s=>S.posts.filter(p=>p.status===s).length;
+  const cnt=s=>S.posts.filter(p=>s==='publicado'?(p.status==='publicado'||postRun(p)):s==='agendado'?(p.status==='agendado'&&!(postRun(p)&&!p.recur)):p.status===s).length;
   let cells='';for(let i=0;i<first;i++)cells+='<div class="d off"></div>';
   for(let d=1;d<=days;d++){const ds=new Date(y,mo,d);const ps=S.posts.filter(p=>{if(p.recur&&p.status==='agendado'&&ds>=new Date(new Date(p.when).toDateString())){if(p.recur.end==='data'&&p.recur.endDate&&ds>new Date(p.recur.endDate+'T23:59'))return false;return p.recur.mode==='semana'?p.recur.days.includes(ds.getDay()):true}return p.when&&new Date(p.when).toDateString()===ds.toDateString()});
     cells+=`<div class="d ${ds.toDateString()===now.toDateString()?'today':''}" onclick="editPost(null,${ds.getTime()+20*3600e3})"><span class="n">${d}</span>${ps.map(p=>`<span class="ev ${p.status==='publicado'?'pub':''}" onclick="event.stopPropagation();editPost('${p.id}')">${p.recur?'↻ ':''}${p.recur&&p.recur.mode!=='horas'?p.recur.hour:fmtTime(p.when)} ${esc(p.title)}</span>`).join('')}</div>`}
@@ -1054,7 +1071,7 @@ PAGES.publicacoes=()=>{
   <div class="between" style="margin-bottom:12px"><div class="tabs"><button class="${UI.postView==='cal'?'on':''}" onclick="UI.postView='cal';render()">Calendário</button><button class="${UI.postView==='fila'?'on':''}" onclick="UI.postView='fila';render()">Fila</button></div>
    ${UI.postView==='cal'?`<div class="row"><button class="btn sm" onclick="UI.calMonth=[${mo===0?y-1:y},${(mo+11)%12}];render()">‹</button><b>${new Date(y,mo).toLocaleDateString('pt-BR',{month:'long',year:'numeric'})}</b><button class="btn sm" onclick="UI.calMonth=[${mo===11?y+1:y},${(mo+1)%12}];render()">›</button><button class="btn sm" onclick="UI.calMonth=null;render()">Hoje</button></div>`:''}</div>
   ${UI.postView==='cal'?`<div class="card"><div class="cal">${['DOM','SEG','TER','QUA','QUI','SEX','SÁB'].map(d=>`<div class="dh">${d}</div>`).join('')}${cells}</div><p class="hint" style="margin-top:10px">Clique num dia para agendar.</p></div>`
-  :`<div class="card pad0">${S.posts.length?`<table><thead><tr><th>Publicação</th><th>Destinos</th><th>Quando</th><th>Auto-apagar</th><th>Status</th><th></th></tr></thead><tbody>${[...S.posts].sort((a,b)=>(a.when||9e15)-(b.when||9e15)).map(p=>`<tr><td><b>${esc(p.title)}</b></td><td>${p.channels.map(id=>esc(S.channels.find(c=>c.id===id)?.name||'')).join(', ')||'—'}</td><td>${p.when?fmtDT(p.when):'—'}</td><td>${p.autoDelete?p.autoDelete+'h':'—'}</td><td><span class="badge ${p.status==='publicado'?'green':p.status==='agendado'?'gold':''}">${p.status}</span></td><td style="text-align:right"><button class="btn ghost sm" onclick="editPost('${p.id}')">${ic('edit',14)}</button></td></tr>`).join('')}</tbody></table>`:empty('cal','Nada na fila','Crie sua primeira publicação.')}</div>`}`;
+  :`<div class="card pad0">${S.posts.length?`<table><thead><tr><th>Publicação</th><th>Destinos</th><th>Quando</th><th>Auto-apagar</th><th>Status</th><th></th></tr></thead><tbody>${[...S.posts].sort((a,b)=>(a.when||9e15)-(b.when||9e15)).map(p=>`<tr><td><b>${esc(p.title)}</b></td><td>${p.channels.map(id=>esc(S.channels.find(c=>c.id===id)?.name||'')).join(', ')||'—'}</td><td>${p.when?fmtDT(p.when):'—'}</td><td>${p.autoDelete?p.autoDelete+'h':'—'}</td><td>${(()=>{const r=postRun(p);return r?`<span class="badge ${r.status==='erro'?'red':'green'}" title="${esc(r.detail||'')}">${r.status==='erro'?'erro':'publicado'} · ${r.sent} destino(s)</span>`:`<span class="badge ${p.status==='publicado'?'green':p.status==='agendado'?'gold':''}">${p.status}</span>`})()}</td><td style="text-align:right"><button class="btn ghost sm" onclick="editPost('${p.id}')">${ic('edit',14)}</button></td></tr>`).join('')}</tbody></table>`:empty('cal','Nada na fila','Crie sua primeira publicação.')}</div>`}`;
 };
 function editPost(id,when){
   const p=id?S.posts.find(x=>x.id===id):{id:null,title:'',text:'',channels:[],when:when||Date.now()+3600e3,autoDelete:0,status:'rascunho',media:[],kind:'midia',poll:['',''],buttons:[],recur:null};
@@ -1097,17 +1114,22 @@ function peKeep(){const p=UI.pe._p;if(!p)return;const g=id=>document.getElementB
   const r=UI.pe.recur;if(g('rhr'))r.hour=g('rhr').value;if(g('rev'))r.every=+g('rev').value;if(g('red'))r.endDate=g('red').value;if(g('ren'))r.endN=+g('ren').value;}
 function pePickMedia(){const keep=UI.pe;modal('Escolher mídia',`${S.media.length?`<div class="gal">${S.media.map(m=>`<div class="gi" style="cursor:pointer" onclick="UI.pe.media.push('${m.id}');postModal(UI.pe._p)"><div class="th" style="background-image:url('${m.src}')">${m.src?'':esc(m.type.toUpperCase())}</div><div class="meta"><b>${esc(m.name)}</b></div></div>`).join('')}</div>`:'<p class="muted">Galeria vazia.</p>'}`,`<button class="btn" onclick="postModal(UI.pe._p)">Voltar</button>`,'lg');UI.pe=keep}
 function savePost(mode){peKeep();const e=UI.pe,p=e._p;
-  let status=mode==='rascunho'?'rascunho':e.when==='agora'?'publicado':'agendado';
+  let status=mode==='rascunho'?'rascunho':'agendado';
   if(status!=='rascunho'&&(!p.channels.length||(!p.text&&e.kind!=='enquete'&&!e.media.length)||(e.kind==='enquete'&&!p.question)))return toast('Preencha o conteúdo e escolha pelo menos um destino');
   const data={title:p.title||'Sem título',text:p.text,question:p.question||'',channels:p.channels,kind:e.kind,poll:e.poll,buttons:e.buttons.filter(b=>b.label),media:e.media,autoDelete:e.auto,recur:e.when==='recorrente'?e.recur:null,
     when:e.when==='agora'?Date.now():e.when==='recorrente'?(()=>{const[h,m]=e.recur.hour.split(':');const d=new Date();d.setHours(+h,+m,0,0);if(d<Date.now())d.setDate(d.getDate()+1);return d.getTime()})():p.when,status};
   if(e.id)Object.assign(S.posts.find(x=>x.id===e.id),data);else S.posts.push(Object.assign({id:uid('ps')},data));
-  save();UI.pe=null;closeModal();render();toast(status==='agendado'?(data.recur?'Recorrência ativada':'Publicação agendada'):status==='publicado'?'Publicado nos destinos':'Rascunho salvo')}
+  save();UI.pe=null;closeModal();render();syncMirror();
+  const semVinculo=data.channels.map(id=>S.channels.find(c=>c.id===id)).filter(c=>c&&!c.chatId);
+  toast(status==='rascunho'?'Rascunho salvo':e.when==='agora'?'Enviando para os canais (até 1 minuto)…':data.recur?'Recorrência ativada':'Publicação agendada');
+  if(status!=='rascunho'&&semVinculo.length)setTimeout(()=>toast('Atenção: '+semVinculo.map(c=>c.name).join(', ')+' ainda não está vinculado ao bot (Canais & Grupos)'),1500)}
+function postRun(p){const rs=LIVE.runs.filter(r=>r.kind==='post'&&r.ref_id===p.id);return rs[0]}
 
 // ---------- Mailing ----------
 PAGES.mailing=()=>{
   const sent=S.mailings.filter(m=>m.status==='enviado'&&inPeriod(m.when,30));const del=sent.reduce((s,m)=>s+m.delivered,0),rec=sent.reduce((s,m)=>s+m.recipients,0),clk=sent.reduce((s,m)=>s+m.clicks,0);
-  const list=S.mailings.filter(m=>m.status===UI.mailTab);
+  S.mailings.forEach(m=>{const r=LIVE.runs.find(x=>x.kind==='mailing'&&x.ref_id===m.id);if(r&&r.status==='enviado'){m.status='enviado';m.delivered=r.sent;m.recipients=r.sent+r.failed}});
+  const list=S.mailings.filter(m=>m.status===UI.mailTab||(UI.mailTab==='enviado'&&m.status==='na_fila'));
   return banners()+`<div class="between" style="margin-bottom:16px"><div><h1>Mailing</h1><p class="muted">Dispare mensagens, mídias e botões em massa: no canal/grupo onde o agente é admin, ou direto no privado de leads segmentados.</p></div><button class="btn gold" onclick="newMailing()">${ic('plus')}Novo disparo</button></div>
   <div class="grid g5" style="margin-bottom:14px">${kpi('Disparos enviados',sent.length,'últimos 30 dias')}${kpi('Entregues',num(del),`de ${num(rec)} · ${pct(del/Math.max(1,rec))}`)}${kpi('Cliques em botões',num(clk),'CTR '+pct(clk/Math.max(1,del)))}${kpi('Receita do mailing',brl(sent.reduce((s,m)=>s+m.revenue,0)),sent.reduce((s,m)=>s+m.sales,0)+' vendas')}${kpi('Agendados',S.mailings.filter(m=>m.status==='agendado').length,'na fila')}</div>
   <div class="tabs" style="margin-bottom:12px">${['enviado','agendado','rascunho'].map(k=>`<button class="${UI.mailTab===k?'on':''}" onclick="UI.mailTab='${k}';render()">${k[0].toUpperCase()+k.slice(1)}s ${S.mailings.filter(m=>m.status===k).length}</button>`).join('')}</div>
@@ -1135,10 +1157,10 @@ function updSeg(){const a=S.agents.find(x=>x.id===val('ma'));const mode=val('mm'
 function saveMailing(status){
   if(!val('mn')||!val('mt'))return toast('Preencha nome e mensagem');
   const mode=val('mm'),ag=val('ma');const rec=mode==='dm'?segCount(ag,val('ms')):[...document.querySelectorAll('.mch:checked')].reduce((s,i)=>s+(S.channels.find(c=>c.id===i.value)?.members||0),0);
-  const w=val('mw')?new Date(val('mw')).getTime():Date.now();const st=status||(w>Date.now()+60000?'agendado':'enviado');
+  const w=val('mw')?new Date(val('mw')).getTime():Date.now();const st=status||(S.demo?(w>Date.now()+60000?'agendado':'enviado'):(w>Date.now()+60000?'agendado':'na_fila'));
   const del=st==='enviado'?Math.round(rec*.96):0;
   S.mailings.unshift({id:uid('ml'),name:val('mn'),mode,agentId:ag,segment:val('ms'),text:val('mt'),buttons:val('mb')?[{ref:val('mb')}]:[],status:st,when:w,recipients:rec,delivered:del,clicks:Math.round(del*.18),sales:0,revenue:0});
-  UI.mailTab=st;save();closeModal();render();toast(st==='enviado'?`Disparo iniciado para ${rec} destinatários`:st==='agendado'?'Disparo agendado':'Rascunho salvo');
+  UI.mailTab=st==='na_fila'?'enviado':st;save();closeModal();render();syncMirror();toast(st==='na_fila'?'Disparo na fila: começa em até 1 minuto':st==='enviado'?`Disparo iniciado para ${rec} destinatários`:st==='agendado'?'Disparo agendado':'Rascunho salvo');
 }
 
 // ---------- Rastreio ----------
@@ -1201,7 +1223,7 @@ const PIX=[{k:'meta',n:'Meta Pixel',d:'Facebook & Instagram Ads',f:[['Pixel ID',
  {k:'webhook',n:'Webhook',d:'Envie eventos para Zapier, Make, n8n ou seu CRM',f:[['URL do webhook','url']]}];
 PAGES.integracoes=()=>{
   const ag=UI.intAgent&&S.agents.find(a=>a.id===UI.intAgent)?UI.intAgent:S.agents[0]?.id;const P=(S.pixels[ag]||={});
-  return banners()+`<h1>Integrações</h1><p class="sub">Conecte os pixels das plataformas de anúncio para otimizar campanhas com os eventos de venda dos seus agentes.</p>
+  return banners()+`<h1>Integrações</h1><p class="sub">Chaves de pagamento, IA e WhatsApp, e os pixels das plataformas de anúncio.</p>${keysCard()}
   <div class="card" style="margin-bottom:14px"><div class="between"><div class="row"><span class="badge gold">${Object.keys(P).length} de ${PIX.length} conectados</span><span class="muted small">Os pixels abaixo valem para o agente selecionado.</span></div>
    <select class="inp" style="width:260px" onchange="UI.intAgent=this.value;render()">${S.agents.map(a=>`<option value="${a.id}" ${a.id===ag?'selected':''}>${esc(a.name)}</option>`).join('')||'<option>Nenhum agente</option>'}</select></div>
    <div class="sep"></div><h3>Como funcionam os pixels</h3><p class="muted small" style="margin:4px 0 10px">Toda vez que o cliente avança na conversa, o agente dispara o evento pelo servidor para os pixels conectados, e suas campanhas aprendem com quem realmente compra.</p>
@@ -1439,25 +1461,26 @@ async function afterLogin(user){
   if(ws&&ws.state&&ws.state.agents){S=ws.state}
   else{S=blank();S.demo=false}
   S.user.email=user.email;S.user.emailOk=true;if(!S.user.name)S.user.name=CLOUD.profileName;
-  ensure();$('#auth').style.display='none';$('#umail').textContent=user.email;cloudStatus('','Salvo');
+  ensure();$('#auth').style.display='none';$('#umail').textContent=user.email;cloudStatus('','Salvo');try{await loadLive()}catch(e){console.error(e)}
   if(!location.hash)location.hash='dashboard';route();
   if(!ws?.state?.agents){save();setTimeout(()=>modal('Bem-vindo ao Colaborador Automático 👋',`<p class="muted" style="margin-bottom:14px">Sua conta está pronta e vazia. Você pode começar criando seu primeiro agente ou carregar dados de demonstração para explorar todas as telas.</p><div class="grid g2"><button class="btn gold" onclick="closeModal();startWizard()">Criar meu primeiro agente</button><button class="btn" onclick="seedDemo();ensure();save();closeModal();render();toast('Demonstração carregada')">Ver com dados de demonstração</button></div>`),300)}
 }
 function cloudSave(){if(!CLOUD.user||!CLOUD.ws)return;cloudStatus('saving','Salvando…');clearTimeout(CLOUD.timer);CLOUD.timer=setTimeout(cloudFlush,1200);clearTimeout(CLOUD.mirrorTimer);CLOUD.mirrorTimer=setTimeout(syncMirror,6000)}
 async function cloudFlush(){if(!CLOUD.user||!CLOUD.ws||!S)return;clearTimeout(CLOUD.timer);
-  const {error}=await CLOUD.sb.from('workspaces').update({state:S,name:S.user.name||'Minha conta',billing_model:S.billing?.model||'nosso',card_enabled:!!S.billing?.card,pix_key:S.wallet?.pixKey||null,gateway:S.wallet?.gateway||null,updated_at:new Date().toISOString()}).eq('id',CLOUD.ws.id);
+  const st={...S,orders:S.orders.filter(o=>!o._bot),leads:S.leads.filter(l=>!l._bot)};
+  const {error}=await CLOUD.sb.from('workspaces').update({state:st,name:S.user.name||'Minha conta',billing_model:S.billing?.model||'nosso',card_enabled:!!S.billing?.card,pix_key:S.wallet?.pixKey||null,gateway:S.wallet?.gateway||null,updated_at:new Date().toISOString()}).eq('id',CLOUD.ws.id);
   if(error){cloudStatus('off','Erro ao salvar');console.error(error)}else cloudStatus('','Salvo na nuvem');
   CLOUD.sb.from('profiles').update({name:S.user.name,phone:S.user.phone||null,lang:S.user.lang||'pt',doc:S.user.doc||null,two_fa:!!S.user.twoFA,updated_at:new Date().toISOString()}).eq('id',CLOUD.user.id).then(()=>{});
 }
 const ts=t=>t?new Date(t).toISOString():null;
 function mirrorRows(){const w=CLOUD.ws.id;return{
   accounts:S.accounts.map(a=>({workspace_id:w,id:a.id,platform:a.type,label:a.label,phone:a.phone,status:a.status,created_at:ts(a.created)})),
-  destinations:S.channels.map(c=>({workspace_id:w,id:c.id,name:c.name,platform:c.type,members:c.members||0,account_id:c.accountId||null,status:c.status})),
+  destinations:S.channels.map(c=>({workspace_id:w,id:c.id,name:c.name,platform:c.type,members:c.members||0,account_id:c.accountId||null,status:c.status,chat_id:c.chatId||null})),
   agents:S.agents.map(a=>({workspace_id:w,id:a.id,name:a.name,username:a.username,platform:a.platform,mode:a.mode,status:a.status,account_id:a.accountId||null,flow:a.flow,ai:a.ia,affiliate:a.affiliate,created_at:ts(a.created),updated_at:ts(Date.now())})),
   products:S.agents.flatMap(a=>[...a.plans.map(p=>({workspace_id:w,id:p.id,agent_id:a.id,kind:'plan',name:p.name,period:p.period,custom_days:p.customDays||null,price_cents:p.price,destination_id:p.channelId||null,description:null,status:p.status||'ativo',expiry:p.expiry||null,files:null})),
     ...a.packs.map(p=>({workspace_id:w,id:p.id,agent_id:a.id,kind:'pack',name:p.name,period:null,custom_days:null,price_cents:p.price,destination_id:null,description:p.desc||null,status:p.status||'ativo',expiry:null,files:p.files||[]}))]),
-  leads:S.leads.map(l=>({workspace_id:w,id:l.id,agent_id:l.agentId,name:l.name,source:l.source,link_id:l.linkId||null,saw_offer:!!l.sawOffer,started_at:ts(l.started)})),
-  orders:S.orders.map(o=>({workspace_id:w,id:o.id,lead_id:o.leadId,agent_id:o.agentId,kind:o.kind,product_id:o.itemId,product_name:o.itemName,amount_cents:o.amount,bump_cents:o.bump||0,fee_cents:o.status==='pago'?feeOf(o):0,status:o.status,via:o.via||null,source:o.source||null,link_id:o.linkId||null,recovered:!!o.recovered,created_at:ts(o.created)})),
+  leads:S.leads.filter(l=>!l._bot).map(l=>({origin:'painel',workspace_id:w,id:l.id,agent_id:l.agentId,name:l.name,source:l.source,link_id:l.linkId||null,saw_offer:!!l.sawOffer,started_at:ts(l.started)})),
+  orders:S.orders.filter(o=>!o._bot).map(o=>({origin:'painel',workspace_id:w,id:o.id,lead_id:o.leadId,agent_id:o.agentId,kind:o.kind,product_id:o.itemId,product_name:o.itemName,amount_cents:o.amount,bump_cents:o.bump||0,fee_cents:o.status==='pago'?feeOf(o):0,status:o.status,via:o.via||null,source:o.source||null,link_id:o.linkId||null,recovered:!!o.recovered,created_at:ts(o.created)})),
   posts:S.posts.map(p=>({workspace_id:w,id:p.id,title:p.title,kind:p.kind||'midia',text:p.text,destinations:p.channels,scheduled_at:ts(p.when),recurrence:p.recur||null,auto_delete_hours:p.autoDelete||0,status:p.status})),
   mailings:S.mailings.map(m=>({workspace_id:w,id:m.id,name:m.name,mode:m.mode,agent_id:m.agentId,segment:m.segment||null,text:m.text,status:m.status,scheduled_at:ts(m.when),recipients:m.recipients||0,delivered:m.delivered||0,clicks:m.clicks||0,sales:m.sales||0,revenue_cents:m.revenue||0})),
   tracking_links:S.links.map(l=>({workspace_id:w,id:l.id,name:l.name,agent_id:l.agentId,source:l.source,code:l.code,campaign:l.campaign||null,spend_cents:l.spend||0,created_at:ts(l.created)})),
@@ -1466,8 +1489,8 @@ function mirrorRows(){const w=CLOUD.ws.id;return{
 async function syncMirror(){if(!CLOUD.user||!CLOUD.ws||!S)return;const rows=mirrorRows();
   for(const [t,list] of Object.entries(rows)){
     try{for(let i=0;i<list.length;i+=500){const {error}=await CLOUD.sb.from(t).upsert(list.slice(i,i+500));if(error)throw error}
-      const {data:ex}=await CLOUD.sb.from(t).select('id').eq('workspace_id',CLOUD.ws.id);const keep=new Set(list.map(r=>r.id));const del=(ex||[]).map(r=>r.id).filter(id=>!keep.has(id));
-      for(let i=0;i<del.length;i+=200)await CLOUD.sb.from(t).delete().eq('workspace_id',CLOUD.ws.id).in('id',del.slice(i,i+200));
+      let exq=CLOUD.sb.from(t).select('id').eq('workspace_id',CLOUD.ws.id);if(t==='leads'||t==='orders')exq=exq.eq('origin','painel');const {data:ex}=await exq;const keep=new Set(list.map(r=>r.id));const del=(ex||[]).map(r=>r.id).filter(id=>!keep.has(id));
+      for(let i=0;i<del.length;i+=200){let dq=CLOUD.sb.from(t).delete().eq('workspace_id',CLOUD.ws.id).in('id',del.slice(i,i+200));if(t==='leads'||t==='orders')dq=dq.eq('origin','painel');await dq}
     }catch(e){console.error('espelho',t,e)}}
 }
 async function uploadToCloud(file){if(!CLOUD.user)return null;const path=`${CLOUD.user.id}/${Date.now()}-${file.name.replace(/[^\w.\-]+/g,'_')}`;
@@ -1480,6 +1503,86 @@ async function boot(){
   const {data}=await CLOUD.sb.auth.getSession();
   if(data.session)await afterLogin(data.session.user);else{$('#auth').style.display='grid';authMode('in')}
 }
+
+// =========================================================
+// MOTOR — ligação do painel com os bots reais (Supabase Edge Function "motor")
+// =========================================================
+const LIVE={bots:[],chats:[],runs:[],convos:[],msgs:{},secrets:null,loaded:false};
+async function api(action,payload={}){
+  const {data:{session}}=await CLOUD.sb.auth.getSession();if(!session)throw new Error('Faça login novamente.');
+  const r=await fetch(SB_URL+'/functions/v1/motor/admin',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,apikey:SB_KEY},body:JSON.stringify({action,...payload})});
+  const j=await r.json().catch(()=>({}));if(!r.ok||j.error)throw new Error(j.error||('Erro '+r.status));return j}
+async function loadLive(){
+  if(!CLOUD.user||!CLOUD.ws||!S)return;const sb=CLOUD.sb;
+  const [b,c,o,l,cv,ru,sec]=await Promise.all([sb.from('bots').select('*').order('created_at'),sb.from('bot_chats').select('*').order('updated_at',{ascending:false}),
+    sb.from('orders').select('*').eq('origin','bot').order('created_at',{ascending:false}).limit(1000),sb.from('leads').select('*').eq('origin','bot').order('started_at',{ascending:false}).limit(2000),
+    sb.from('conversations').select('*').order('updated_at',{ascending:false}).limit(200),sb.from('runs').select('*').order('created_at',{ascending:false}).limit(300),sb.rpc('secrets_status')]);
+  LIVE.bots=b.data||[];LIVE.chats=c.data||[];LIVE.runs=ru.data||[];LIVE.convos=cv.data||[];LIVE.secrets=sec.data||null;LIVE.loaded=true;
+  S.orders=S.orders.filter(x=>!x._bot).concat((o.data||[]).map(r=>({id:r.id,_bot:true,leadId:r.lead_id,agentId:r.agent_id,kind:r.kind,itemId:r.product_id,itemName:r.product_name,amount:r.amount_cents,bump:r.bump_cents||0,status:r.status,recovered:!!r.recovered,fromMailing:r.via==='mailing',created:new Date(r.created_at).getTime(),source:r.source||'organic',linkId:r.link_id,via:r.via||'direta'})));
+  S.leads=S.leads.filter(x=>!x._bot).concat((l.data||[]).map(r=>({id:r.id,_bot:true,name:r.name,agentId:r.agent_id,linkId:r.link_id,source:r.source||'organic',started:new Date(r.started_at).getTime(),sawOffer:!!r.saw_offer,chatId:r.chat_id,platform:r.platform})));
+  LIVE.bots.forEach(bt=>{const a=S.agents.find(x=>x.id===bt.agent_id);if(a){a.botId=bt.id;if(bt.username)a.username=bt.username;a.botStatus=bt.status}});
+  const att=LIVE.convos.filter(c=>c.attention).length;if(att&&att!==LIVE._att){LIVE._att=att;S.notifs.unshift({t:Date.now(),text:`${att} conversa(s) precisam de atenção`})}
+}
+const botOf=a=>LIVE.bots.find(b=>b.agent_id===a.id);
+function botBadge(a){const b=botOf(a);if(!b)return `<span class="badge red">Bot não conectado</span>`;
+  return b.platform==='telegram'?`<a class="badge green" href="https://t.me/${esc(b.username)}" target="_blank" rel="noopener"><i class="dot"></i>@${esc(b.username)} ↗</a>`:`<span class="badge ${b.status==='ativo'?'green':'gold'}"><i class="dot"></i>WhatsApp · ${esc(b.status)}</span>`}
+
+// ---------- conectar bot do Telegram (token do @BotFather)
+function connectTelegram(agentId,onDone){
+  modal('Conectar bot do Telegram',`<ol style="padding-left:18px;margin-bottom:14px" class="small"><li>No Telegram, abra o <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> e envie <b>/newbot</b>.</li><li>Escolha o nome e o usuário do bot (precisa terminar em <b>bot</b>).</li><li>Copie o <b>token</b> que ele enviar e cole abaixo.</li></ol>
+   ${agentId?'':`<div class="field"><label class="f">Agente que este bot vai atender</label><select class="inp" id="tga">${S.agents.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>`}
+   <div class="field"><label class="f">Token do bot</label><input class="inp" id="tgt" placeholder="123456789:AAH..." autocomplete="off"><div class="hint">O token fica guardado só no servidor. Ninguém da equipe consegue ver depois.</div></div><div class="err small" id="tge" style="color:var(--red)"></div>`,
+  `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn gold" id="tgb" onclick="doConnectTelegram('${agentId||''}')">Conectar</button>`);
+  UI._onTg=onDone}
+async function doConnectTelegram(agentId){const token=val('tgt');agentId=agentId||val('tga');if(!token)return;const b=$('#tgb');b.disabled=true;b.textContent='Conectando…';
+  try{await syncMirror();const r=await api('connect_telegram',{token,agentId});const a=S.agents.find(x=>x.id===agentId);if(a){a.username=r.username;a.botId=r.botId;a.platform='telegram'}save();await loadLive();closeModal();toast(`Bot @${r.username} conectado! Mande /start para ele testar.`);if(UI._onTg)UI._onTg(r);render()}
+  catch(e){$('#tge').textContent=e.message;b.disabled=false;b.textContent='Conectar'}}
+
+// ---------- conectar WhatsApp (Evolution API, QR Code)
+async function connectWhatsApp(agentId,onDone){
+  if(!LIVE.secrets?.evolution){toast('Configure a Evolution API em Integrações primeiro');return go('integracoes')}
+  modal('Conectar WhatsApp',`${agentId?'':`<div class="field"><label class="f">Agente que este número vai atender</label><select class="inp" id="waa">${S.agents.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>`}
+   <div class="banner"><span>⚠️ Conexão não oficial (WhatsApp Web). Use um número dedicado: o WhatsApp pode bloquear números que disparam muitas mensagens.</span></div>
+   <div id="waqr" style="text-align:center;padding:10px"><button class="btn gold" onclick="doConnectWhatsApp('${agentId||''}')">Gerar QR Code</button></div>`,'');
+  UI._onWa=onDone}
+async function doConnectWhatsApp(agentId){agentId=agentId||val('waa');const box=$('#waqr');box.innerHTML='<p class="muted">Criando a conexão…</p>';
+  try{await syncMirror();const r=await api('connect_whatsapp',{agentId});UI._waBot=r.botId;showQr(r.qr);pollWa(agentId)}catch(e){box.innerHTML=`<p style="color:var(--red)">${esc(e.message)}</p>`}}
+function showQr(qr){const box=$('#waqr');if(!box)return;box.innerHTML=qr?`<img src="${qr.startsWith('data:')?qr:'data:image/png;base64,'+qr}" style="width:240px;height:240px;background:#fff;border-radius:12px;padding:8px"><p class="small muted" style="margin-top:8px">No celular: WhatsApp → Aparelhos conectados → Conectar aparelho → aponte para o QR.</p>`:'<p class="muted">Aguardando QR…</p>'}
+async function pollWa(agentId){for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,4000));if(!$('#waqr'))return;
+  try{const r=await api('whatsapp_qr',{botId:UI._waBot});if(r.state==='open'){await loadLive();const a=S.agents.find(x=>x.id===agentId);if(a){a.botId=UI._waBot;a.platform='whatsapp'}save();closeModal();toast('WhatsApp conectado!');if(UI._onWa)UI._onWa({botId:UI._waBot});render();return}if(r.qr)showQr(r.qr)}catch(e){}}}
+async function disconnectBot(id){if(!confirmBox('Desconectar este bot? Ele para de responder na hora.',()=>disconnectBot2(id)))return}
+function confirmBox(msg,fn){modal('Confirmar',`<p>${msg}</p>`,`<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn red" id="cfb">Confirmar</button>`);$('#cfb').onclick=()=>{closeModal();fn()};return false}
+async function disconnectBot2(id){try{await api('disconnect',{botId:id});await loadLive();render();toast('Bot desconectado')}catch(e){toast(e.message)}}
+async function botStatus(id){try{const r=await api('bot_status',{botId:id});toast(r.last_error?('Último erro: '+r.last_error):r.state?('Estado: '+r.state):'Bot funcionando ✓ '+(r.pending?`(${r.pending} na fila)`:''))}catch(e){toast(e.message)}}
+
+// ---------- chaves (Mercado Pago, OpenAI, Evolution)
+function keysCard(){const s=LIVE.secrets||{};const ok=v=>v?'<span class="badge green"><i class="dot"></i>Configurado</span>':'<span class="badge red">Falta configurar</span>';
+  return `<div class="card" style="margin-bottom:14px;border-color:rgba(227,179,65,.35)"><div class="card-h"><div><h2>Chaves de pagamento, IA e WhatsApp</h2><p>Ficam guardadas só no servidor. Depois de salvar, o painel mostra apenas se estão configuradas.</p></div><button class="btn sm" onclick="testKeys()">Testar conexões</button></div>
+   <div class="grid g3">
+    <div><div class="between"><h3>Mercado Pago (Pix)</h3>${ok(s.mp)}</div><p class="muted small" style="margin:4px 0 8px">Access Token de produção: Mercado Pago → Seu negócio → Configurações → Credenciais.</p><input class="inp" id="k_mp" type="password" placeholder="${s.mp?'•••••• (já salvo — cole para trocar)':'APP_USR-...'}" autocomplete="off"></div>
+    <div><div class="between"><h3>OpenAI (modo IA)</h3>${ok(s.openai)}</div><p class="muted small" style="margin:4px 0 8px">Chave em platform.openai.com → API keys.</p><input class="inp" id="k_oa" type="password" placeholder="${s.openai?'•••••• (já salva)':'sk-...'}" autocomplete="off">
+     <select class="inp" id="k_om" style="margin-top:6px">${['gpt-4o-mini','gpt-4o','gpt-4.1-mini','gpt-4.1'].map(m=>`<option ${s.openai_model===m?'selected':''}>${m}</option>`).join('')}</select></div>
+    <div><div class="between"><h3>Evolution API (WhatsApp)</h3>${ok(s.evolution)}</div><p class="muted small" style="margin:4px 0 8px">Endereço do seu servidor Evolution e a API key global.</p><input class="inp" id="k_eu" placeholder="${esc(s.evolution_url||'https://evolution.seudominio.com')}"><input class="inp" id="k_ek" type="password" style="margin-top:6px" placeholder="${s.evolution?'•••••• (já salva)':'API key global'}" autocomplete="off"></div>
+   </div><div class="row" style="margin-top:12px"><button class="btn gold" onclick="saveKeys()">Salvar chaves</button><span class="small muted" id="k_res"></span></div></div>`}
+async function saveKeys(){const p={};const m={k_mp:'mp_access_token',k_oa:'openai_key',k_eu:'evolution_url',k_ek:'evolution_key'};for(const [id,k] of Object.entries(m)){const v=val(id);if(v)p[k]=v}p.openai_model=val('k_om');
+  const {data,error}=await CLOUD.sb.rpc('set_secrets',{p});if(error)return toast('Erro: '+error.message);LIVE.secrets=data;render();toast('Chaves salvas')}
+async function testKeys(){const el=$('#k_res');if(el)el.textContent='Testando…';try{const r=await api('test_keys');const t=Object.entries(r).map(([k,v])=>({mp:'Mercado Pago',openai:'OpenAI',evolution:'Evolution'}[k]+': '+v)).join(' · ')||'Nenhuma chave salva ainda.';if($('#k_res'))$('#k_res').textContent=t;toast(t)}catch(e){toast(e.message)}}
+
+// ---------- canais descobertos pelo bot
+function discoveredChats(platform){return LIVE.chats.filter(c=>!S.channels.some(x=>x.chatId===c.chat_id)&&(!platform||(LIVE.bots.find(b=>b.id===c.bot_id)?.platform===platform)))}
+function useChat(chatId){const c=LIVE.chats.find(x=>x.chat_id===chatId);const b=LIVE.bots.find(x=>x.id===c.bot_id);
+  const ch={id:uid('ch'),name:c.title||'Canal',type:b?.platform||'telegram',members:c.members||0,accountId:'',status:c.is_admin?'ativo':'sem permissão',chatId:c.chat_id};S.channels.push(ch);save();syncMirror();toast('Destino vinculado');return ch}
+async function refreshChats(){for(const b of LIVE.bots.filter(b=>b.platform==='whatsapp'))await api('whatsapp_groups',{botId:b.id}).catch(()=>null);await loadLive();render();toast('Lista atualizada')}
+
+// ---------- conversas reais
+const H_MAP={bot:'ia',ia:'ia',humano:'voce',ninguem:'ninguem'};
+async function loadMsgs(convId){const {data}=await CLOUD.sb.from('messages').select('*').eq('conversation_id',convId).order('created_at').limit(300);LIVE.msgs[convId]=data||[]}
+function liveConvos(){return LIVE.convos.map(c=>({id:c.id,_live:true,leadId:c.lead_id,leadName:c.lead_name||'Cliente',agentId:c.agent_id,handler:H_MAP[c.handler]||'ia',attention:c.attention,updated:new Date(c.updated_at).getTime(),
+  msgs:(LIVE.msgs[c.id]||[]).map(m=>({from:m.author==='lead'?'lead':m.author==='humano'?'voce':'bot',text:(m.author==='sistema'?'ℹ️ ':'')+m.text,t:new Date(m.created_at).getTime()}))}))}
+
+// ---------- atualização periódica
+setInterval(async()=>{if(!CLOUD.user||!S||document.hidden)return;try{await loadLive();if(UI.convo&&LIVE.convos.some(c=>c.id===UI.convo))await loadMsgs(UI.convo)}catch(e){}
+  if(['dashboard','pedidos','assinantes','conversas','contas','canais','relatorios','agentes','publicacoes','mailing'].includes(R.page)&&!$('#modalroot').innerHTML&&!document.activeElement?.matches?.('input,textarea,select'))render();else renderNav()},12000);
 
 // ---------- simulação de vendas ao vivo ----------
 setInterval(()=>{

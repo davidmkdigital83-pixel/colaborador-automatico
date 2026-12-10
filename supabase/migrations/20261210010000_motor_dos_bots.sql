@@ -1,0 +1,20 @@
+-- Motor dos bots: segredos, bots, canais descobertos, conversas, sessões, assinaturas, fila e execuções.
+-- (aplicado no projeto via MCP; o cron chama a Edge Function "motor" a cada minuto)
+create extension if not exists pg_cron;
+create extension if not exists pg_net;
+create table public.app_config (key text primary key, value text not null);
+alter table public.app_config enable row level security;
+insert into public.app_config values ('cron_secret', encode(extensions.gen_random_bytes(24),'hex'));
+create table public.workspace_secrets (workspace_id uuid primary key references public.workspaces(id) on delete cascade, mp_access_token text, openai_key text, openai_model text default 'gpt-4o-mini', evolution_url text, evolution_key text, updated_at timestamptz default now());
+alter table public.workspace_secrets enable row level security;
+-- set_secrets(jsonb) e secrets_status(): security definer, só para authenticated (ver projeto)
+create table public.bots (id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, agent_id text, platform text not null check (platform in ('telegram','whatsapp')), username text, display_name text, instance text, status text default 'ativo', last_error text, created_at timestamptz default now());
+create table public.bot_tokens (bot_id uuid primary key references public.bots(id) on delete cascade, token text, webhook_secret text not null default encode(extensions.gen_random_bytes(24),'hex'));
+create table public.bot_chats (workspace_id uuid not null references public.workspaces(id) on delete cascade, bot_id uuid not null references public.bots(id) on delete cascade, chat_id text not null, title text, type text, is_admin boolean default false, can_invite boolean default false, members int, updated_at timestamptz default now(), primary key (bot_id, chat_id));
+create table public.conversations (id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, lead_id text not null, agent_id text, bot_id uuid, lead_name text, handler text default 'bot', attention boolean default false, updated_at timestamptz default now(), unique (workspace_id, lead_id));
+create table public.messages (id bigint generated always as identity primary key, workspace_id uuid not null references public.workspaces(id) on delete cascade, conversation_id uuid not null references public.conversations(id) on delete cascade, author text not null, text text, created_at timestamptz default now());
+create table public.sessions (workspace_id uuid not null references public.workspaces(id) on delete cascade, lead_id text not null, data jsonb not null default '{}'::jsonb, updated_at timestamptz default now(), primary key (workspace_id, lead_id));
+create table public.subscriptions (id uuid primary key default gen_random_uuid(), workspace_id uuid not null references public.workspaces(id) on delete cascade, lead_id text not null, agent_id text, product_id text, order_id text, chat_id text, destination_id text, starts_at timestamptz default now(), expires_at timestamptz, invite_link text, status text default 'ativa', warned_at timestamptz, winback_at timestamptz);
+create table public.jobs (id bigint generated always as identity primary key, workspace_id uuid references public.workspaces(id) on delete cascade, kind text not null, run_at timestamptz not null default now(), payload jsonb not null default '{}'::jsonb, status text not null default 'pendente', attempts int default 0, last_error text, created_at timestamptz default now());
+create table public.runs (workspace_id uuid not null references public.workspaces(id) on delete cascade, kind text not null, ref_id text not null, run_key text not null, status text, sent int default 0, failed int default 0, detail text, created_at timestamptz default now(), primary key (workspace_id, kind, ref_id, run_key));
+-- + colunas de runtime em leads/orders/destinations, RLS (leitura do dono) e cron 'motor-tick' → /functions/v1/motor/tick

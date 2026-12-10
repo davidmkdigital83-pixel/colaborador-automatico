@@ -26,8 +26,24 @@ A chave usada no `index.html` é a chave **publicável** do Supabase. Ela pode f
 - Galeria com upload para o Supabase Storage
 - Simulador de conversa (roteiro e IA) com Pix simulado
 
-## O que falta (Fase 1)
+## Motor dos bots (`supabase/functions/motor`)
 
-- Motor dos bots: receber webhooks do Telegram/WhatsApp e responder pelo fluxo ou pela IA
-- Pix real por gateway com split, e entrega do acesso
+Uma Edge Function com rotas:
+
+| Rota | Função |
+| --- | --- |
+| `/motor/telegram?bot=<id>` | Webhook do Telegram (assinado com segredo por bot) |
+| `/motor/whatsapp?bot=<id>&s=<segredo>` | Webhook da Evolution API (WhatsApp não oficial) |
+| `/motor/mp-webhook?ws=<id>` | Notificação do Mercado Pago (o pagamento é sempre reconsultado na API) |
+| `/motor/admin` | Ações do painel (exige login): conectar bot, QR do WhatsApp, testar chaves, responder conversa |
+| `/motor/tick` | Fila a cada minuto (pg_cron): lembretes, recuperação de Pix, posts, mailing, vencimentos, win-back |
+
+Fluxo de venda: /start → abertura (mídia + botões) → escolha do produto → order bump em cascata → Pix (Mercado Pago) → pagamento aprovado → link de convite único do canal (ou arquivos do pack) → pós-venda. Modo IA usa a OpenAI com o "cérebro" do agente.
+
+Para publicar o motor depois de mudar o código: `npx esbuild supabase/functions/motor/index.ts --bundle --format=esm --platform=neutral --external:jsr:* --outfile=motor.js` e implante `motor.js` como função `motor` (verify_jwt desligado).
+
+## O que falta
+
+- Servidor da Evolution API para o WhatsApp não oficial
+- Pixels (Meta CAPI etc.) disparados pelo motor
 - E-mail de confirmação real: hoje o cadastro confirma automaticamente (`auto_confirm_email`). Antes de vender, configure em Supabase → Authentication → URL Configuration o endereço do site, ligue a confirmação de e-mail e remova esse gatilho.
