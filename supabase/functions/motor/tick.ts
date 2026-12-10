@@ -1,5 +1,5 @@
 // Fila do motor — chamada a cada minuto pelo pg_cron (cabeçalho x-cron-secret)
-import { sb, json, getBot, getAgent, getSession, setSession, send, fill, brl, productButtons, createPix, tgCall, evo, mediaUrls, toTelegramHtml, Lead, Bot } from "./engine.ts";
+import { sb, json, getBot, getAgent, getSession, setSession, send, fill, brl, productButtons, createPix, tgCall, evo, waRaw, mediaUrls, toTelegramHtml, Lead, Bot } from "./engine.ts";
 
 const DAY = 86_400_000;
 
@@ -92,7 +92,7 @@ async function subscriptions(count: (k: string) => void) {
         await tgCall(bot, "banChatMember", { chat_id: s.chat_id, user_id: Number(lead.chat_id), until_date: Math.floor(now / 1000) + 60 });
         await tgCall(bot, "unbanChatMember", { chat_id: s.chat_id, user_id: Number(lead.chat_id), only_if_banned: true });
       } else if (s.chat_id && bot.platform === "whatsapp") {
-        await evo(bot.workspace_id, `/group/updateParticipant/${bot.instance}?groupJid=${encodeURIComponent(s.chat_id)}`, { action: "remove", participants: [lead.chat_id.replace(/@.*/, "")] }).catch(() => null);
+        if (bot.instance !== "ext") await evo(bot.workspace_id, `/group/updateParticipant/${bot.instance}?groupJid=${encodeURIComponent(s.chat_id)}`, { action: "remove", participants: [lead.chat_id.replace(/@.*/, "")] }).catch(() => null);
       }
       await sb.from("subscriptions").update({ status: "expirada" }).eq("id", s.id);
       await send(bot, lead, { text: `Seu acesso ao ${plan?.name || "plano"} venceu. Quer voltar? 👇`, buttons: renewBtn }); count("expirou");
@@ -172,7 +172,7 @@ async function runPost(ws: string, postId: string, key?: string) {
         }
         if (p.auto_delete_hours && msgId) await sb.from("jobs").insert({ workspace_id: ws, kind: "apagar", run_at: new Date(Date.now() + p.auto_delete_hours * 3_600_000).toISOString(), payload: { botId: bot.id, chatId: d.chat_id, messageId: msgId } });
       } else {
-        await evo(ws, `/message/sendText/${bot.instance}`, { number: d.chat_id, text: p.text || p.title });
+        await waRaw(bot, d.chat_id, p.text || p.title);
       }
       sent++;
     } catch { failed++; }
@@ -195,7 +195,7 @@ async function runMailing(ws: string, id: string, key: string) {
     for (const d of dests || []) {
       const bot = d.chat_id ? await botForChat(ws, d.chat_id) : null; if (!bot) { failed++; continue; }
       if (bot.platform === "telegram") await tgCall(bot, "sendMessage", { chat_id: d.chat_id, text: toTelegramHtml(m.text || ""), parse_mode: "HTML", reply_markup: offer ? { inline_keyboard: [[{ text: buttons[0].label, url: `https://t.me/${bot.username}?start=m_${id}` }]] } : undefined });
-      else await evo(ws, `/message/sendText/${bot.instance}`, { number: d.chat_id, text: m.text });
+      else await waRaw(bot, d.chat_id, m.text);
       sent++;
     }
   } else {

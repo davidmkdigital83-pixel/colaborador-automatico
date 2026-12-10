@@ -1,0 +1,33 @@
+// Serviço da extensão: conversa com o motor do Colaborador Automático.
+const FN = 'https://ovpajpdifewkyiwzdyct.supabase.co/functions/v1/motor/waext';
+
+async function cfg() { return chrome.storage.local.get({ token: '', keyword: '', enabled: true }); }
+function b64(buf) { let s = ''; const a = new Uint8Array(buf); for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000)); return btoa(s); }
+
+async function withMedia(out) {
+  for (const it of out || []) {
+    for (const m of it.payload?.media || []) {
+      try { const r = await fetch(m.url); const ct = r.headers.get('content-type') || 'application/octet-stream'; m.dataUrl = `data:${ct};base64,` + b64(await r.arrayBuffer()); }
+      catch (e) { console.warn('mídia', m.url, e); }
+    }
+  }
+  return out;
+}
+
+async function call(body) {
+  const c = await cfg();
+  if (!c.token) return { error: 'sem código' };
+  if (!c.enabled && body.op !== 'hello' && body.op !== 'ack') return { paused: true };
+  try {
+    const r = await fetch(FN, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, token: c.token, keyword: c.keyword }) });
+    const j = await r.json().catch(() => ({}));
+    await chrome.storage.local.set({ last: { at: Date.now(), ok: r.ok, error: j.error || null, op: body.op } });
+    if (j.out) j.out = await withMedia(j.out);
+    return j;
+  } catch (e) {
+    await chrome.storage.local.set({ last: { at: Date.now(), ok: false, error: e.message, op: body.op } });
+    return { error: e.message };
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, reply) => { call(msg).then(reply); return true; });

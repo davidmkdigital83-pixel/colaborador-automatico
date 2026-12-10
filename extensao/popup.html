@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<style>
+  body{width:300px;margin:0;font:13px/1.4 system-ui,Segoe UI,Arial;background:#0f1115;color:#e9e6df}
+  header{padding:14px 16px;border-bottom:1px solid #262a33;display:flex;gap:10px;align-items:center}
+  header b{color:#d6b25e}
+  main{padding:14px 16px}
+  label{display:block;font-size:11px;color:#9aa0aa;margin:10px 0 4px}
+  input[type=text]{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid #2d323c;background:#161920;color:#fff}
+  .row{display:flex;align-items:center;justify-content:space-between;margin-top:12px}
+  button{margin-top:14px;width:100%;padding:9px;border:0;border-radius:8px;background:#d6b25e;color:#111;font-weight:600;cursor:pointer}
+  #st{margin-top:12px;padding:8px 10px;border-radius:8px;background:#161920;font-size:12px}
+  .ok{color:#5fd38d}.bad{color:#ff7a7a}.muted{color:#9aa0aa}
+</style></head>
+<body>
+<header><img src="icon128.png" width="28" height="28"><div><b>Colaborador Automático</b><div class="muted" style="font-size:11px">WhatsApp direto</div></div></header>
+<main>
+  <label>Código de conexão (gerado no painel)</label>
+  <input type="text" id="token" placeholder="ca…" autocomplete="off">
+  <label>Palavra de início (opcional)</label>
+  <input type="text" id="keyword" placeholder="vazio = o bot responde todo contato novo">
+  <div class="row"><span>Bot ligado</span><input type="checkbox" id="enabled"></div>
+  <button id="save">Salvar</button>
+  <div id="st" class="muted">—</div>
+  <p class="muted" style="font-size:11px;margin-top:10px">Deixe a aba do WhatsApp Web aberta. Quando você responder um cliente à mão, o bot pausa naquela conversa.</p>
+</main>
+<script src="popup.js"></script>
+</body></html>

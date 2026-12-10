@@ -39,7 +39,7 @@ export const handler = async (req: Request): Promise<Response> => {
         const bot = await getBot(p.botId);
         if (!bot || bot.workspace_id !== ws) return json({ error: "Bot não encontrado" }, 404);
         if (bot.platform === "telegram") await tgCall(bot, "deleteWebhook", {});
-        else await evo(ws, `/instance/logout/${bot.instance}`, undefined, "DELETE").catch(() => null);
+        else if (bot.instance !== "ext") await evo(ws, `/instance/logout/${bot.instance}`, undefined, "DELETE").catch(() => null);
         await sb.from("bots").delete().eq("id", bot.id);
         return json({ ok: true });
       }
@@ -50,8 +50,21 @@ export const handler = async (req: Request): Promise<Response> => {
           const info = await tgCall(bot, "getWebhookInfo", {});
           return json({ ok: info.ok, pending: info.result?.pending_update_count, last_error: info.result?.last_error_message || null });
         }
+        if (bot.instance === "ext") {
+          const { data: row } = await sb.from("bots").select("last_seen").eq("id", bot.id).maybeSingle();
+          const on = row?.last_seen && Date.now() - new Date(row.last_seen).getTime() < 120_000;
+          return json({ ok: true, state: on ? "open" : "close", extension: true, last_seen: row?.last_seen || null });
+        }
         const st = await evo(ws, `/instance/connectionState/${bot.instance}`, undefined, "GET");
         return json({ ok: true, state: st?.instance?.state || st?.state });
+      }
+      // ---------- WhatsApp direto, sem API (extensão do Chrome no WhatsApp Web)
+      case "connect_waext": {
+        const code = "ca" + Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, "0")).join("");
+        const { data: b, error } = await sb.from("bots").insert({ workspace_id: ws, agent_id: p.agentId || null, platform: "whatsapp", instance: "ext", display_name: p.label || "WhatsApp (extensão)", status: "conectando" }).select().single();
+        if (error) throw error;
+        await sb.from("bot_tokens").insert({ bot_id: b.id, token: code });
+        return json({ botId: b.id, code });
       }
       // ---------- WhatsApp não oficial (Evolution API)
       case "connect_whatsapp": {

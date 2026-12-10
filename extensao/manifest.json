@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Colaborador Automático — WhatsApp",
+  "version": "1.0.0",
+  "description": "Liga o seu WhatsApp Web aos agentes do Colaborador Automático (D10 Companny). Sem API, sem servidor.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://ovpajpdifewkyiwzdyct.supabase.co/*"],
+  "background": { "service_worker": "bg.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Colaborador Automático" },
+  "icons": { "128": "icon128.png" },
+  "content_scripts": [
+    { "matches": ["https://web.whatsapp.com/*"], "js": ["wppconnect-wa.js", "page.js"], "world": "MAIN", "run_at": "document_end" },
+    { "matches": ["https://web.whatsapp.com/*"], "js": ["content.js"], "run_at": "document_end" }
+  ]
+}

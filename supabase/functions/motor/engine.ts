@@ -36,7 +36,7 @@ export function toTelegramHtml(s: string) {
   return h;
 }
 export function toWhatsApp(s: string) {
-  return (s || "").replace(/\*\*(.+?)\*\*/g, "*$1*").replace(/__(.+?)__/g, "$1").replace(/(^|[^*])\*([^*]+?)\*(?!\*)/g, "$1_$2_")
+  return (s || "").replace(/\*\*(.+?)\*\*/g, "\u0001$1\u0001").replace(/__(.+?)__/g, "$1").replace(/(^|[^*])\*([^*]+?)\*(?!\*)/g, "$1_$2_").replace(/\u0001/g, "*")
     .replace(/\[(.+?)\]\((https?:\/\/[^\s)]+)\)/g, "$1: $2");
 }
 export const fill = (s: string, lead: { name?: string }, extra: Record<string, string> = {}) => {
@@ -121,12 +121,7 @@ export async function evo(ws: string, path: string, body?: unknown, method = "PO
   if (!r.ok) console.error("evolution", path, r.status, t.slice(0, 300));
   return j;
 }
-async function waSend(bot: Bot, chat: string, out: Out, lead?: Lead) {
-  const number = chat.replace(/@.*/, "");
-  if (out.photoBase64) await evo(bot.workspace_id, `/message/sendMedia/${bot.instance}`, { number, mediatype: "image", mimetype: "image/png", media: out.photoBase64, fileName: "pix.png", caption: out.caption ? toWhatsApp(out.caption) : undefined });
-  for (const m of out.media || []) {
-    await evo(bot.workspace_id, `/message/sendMedia/${bot.instance}`, { number, mediatype: m.type === "video" ? "video" : m.type === "foto" || m.type === "gif" ? "image" : m.type === "audio" ? "audio" : "document", media: m.url });
-  }
+async function waText(out: Out, lead?: Lead) {
   let text = out.text ? toWhatsApp(out.text) : "";
   const opts = (out.buttons || []).filter((b) => b.data || b.url);
   if (opts.length) {
@@ -134,7 +129,29 @@ async function waSend(bot: Bot, chat: string, out: Out, lead?: Lead) {
     if (opts.some((b) => b.data)) text += "\n\n_Responda com o número da opção._";
     if (lead) { const s = await getSession(lead); s.options = opts.map((b) => b.data || null); await setSession(lead, s); }
   }
+  return text;
+}
+// WhatsApp direto (extensão do Chrome no WhatsApp Web): grava na fila, a extensão busca e envia
+async function extSend(bot: Bot, chat: string, out: Out, lead?: Lead) {
+  const text = await waText(out, lead);
+  await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: chat,
+    payload: { text, media: out.media || [], photoBase64: out.photoBase64 || null, caption: out.caption ? toWhatsApp(out.caption) : null } });
+}
+async function waSend(bot: Bot, chat: string, out: Out, lead?: Lead) {
+  if (bot.instance === "ext") return extSend(bot, chat, out, lead);
+  const number = chat.replace(/@.*/, "");
+  if (out.photoBase64) await evo(bot.workspace_id, `/message/sendMedia/${bot.instance}`, { number, mediatype: "image", mimetype: "image/png", media: out.photoBase64, fileName: "pix.png", caption: out.caption ? toWhatsApp(out.caption) : undefined });
+  for (const m of out.media || []) {
+    await evo(bot.workspace_id, `/message/sendMedia/${bot.instance}`, { number, mediatype: m.type === "video" ? "video" : m.type === "foto" || m.type === "gif" ? "image" : m.type === "audio" ? "audio" : "document", media: m.url });
+  }
+  const text = await waText(out, lead);
   if (text) await evo(bot.workspace_id, `/message/sendText/${bot.instance}`, { number, text });
+}
+
+// texto simples para grupo/contato no WhatsApp (Evolution ou extensão)
+export async function waRaw(bot: Bot, chat: string, text: string) {
+  if (bot.instance === "ext") return extSend(bot, chat, { text });
+  return evo(bot.workspace_id, `/message/sendText/${bot.instance}`, { number: chat, text });
 }
 
 // ---------------------------------------------------------------- envio genérico + registro da conversa
