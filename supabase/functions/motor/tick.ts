@@ -1,5 +1,6 @@
 // Fila do motor — chamada a cada minuto pelo pg_cron (cabeçalho x-cron-secret)
 import { runDeliveries } from "./content.ts";
+import { canRecover, recoveryText, rulesOf, event, expireOffers } from "./sales.ts";
 import { sb, json, getBot, getAgent, getSession, setSession, send, fill, brl, productButtons, createPix, tgCall, evo, waRaw, mediaUrls, toTelegramHtml, Lead, Bot } from "./engine.ts";
 
 const DAY = 86_400_000;
@@ -22,6 +23,7 @@ export const handler = async (req: Request): Promise<Response> => {
     // 2) assinaturas: aviso de vencimento, expiração e win-back
     await subscriptions(count);
     await retryDeliveries(count);
+    await expireOffers(count);
     // 3) posts e mailings agendados
     await scheduled(count);
   } catch (e) { console.error("tick", e); }
@@ -34,10 +36,11 @@ async function leadAndBot(ws: string, leadId: string) {
   return { lead: lead as Lead | null, bot };
 }
 
-async function runJob(j: any) {
+export async function runJob(j: any) {
   const ws = j.workspace_id, p = j.payload || {};
   if (j.kind === "lembrete") {
     const { lead, bot } = await leadAndBot(ws, p.leadId); if (!lead || !bot) return;
+    if ((lead as any).do_not_contact) return; // pediu para não receber mensagens
     const { count } = await sb.from("orders").select("id", { count: "exact", head: true }).eq("workspace_id", ws).eq("lead_id", lead.id);
     if (count) return; // já escolheu/comprou
     const { agent, products } = await getAgent(ws, bot.agent_id);
@@ -51,6 +54,7 @@ async function runJob(j: any) {
     const { data: order } = await sb.from("orders").select("*").eq("workspace_id", ws).eq("id", p.orderId).maybeSingle();
     if (!order || order.status !== "pendente") return;
     const { lead, bot } = await leadAndBot(ws, order.lead_id); if (!lead || !bot) return;
+    if ((lead as any).do_not_contact) return; // pediu para não receber mensagens
     const { agent, products } = await getAgent(ws, order.agent_id);
     const step = agent?.flow?.recuperacao?.steps?.[p.idx]; if (!step) return;
     await send(bot, lead, { text: fill(step.text, lead) });
@@ -63,6 +67,33 @@ async function runJob(j: any) {
       // recuperações seguintes passam a valer para o novo pedido
       await sb.from("jobs").update({ payload: { ...p, orderId: s.lastOrder } }).eq("workspace_id", ws).eq("kind", "recuperacao").eq("status", "pendente").eq("payload->>orderId", order.id);
     }
+  }
+  if (j.kind === "retomada") {
+    // Recovery Engine: no máximo uma retomada por contato a cada 7 dias; respeita opt-out, bloqueio e atendimento humano
+    const { lead, bot } = await leadAndBot(ws, p.leadId); if (!lead || !bot) return;
+    const why = await canRecover(ws, lead.id);
+    if (why) { await event(ws, lead.id, p.offerId || null, "RETOMADA", "skipped", null, null, { motivo: why, tipo: p.kind }); return; }
+    const { agent } = await getAgent(ws, bot.agent_id || "");
+    const rules = rulesOf(agent?.ai);
+    if (!rules.recovery) return;
+    let item = "", offerId: string | null = null;
+    if (p.kind === "pagamento") {
+      const { data: o } = await sb.from("orders").select("status,product_name").eq("workspace_id", ws).eq("id", p.orderId).maybeSingle();
+      if (o?.status !== "pendente") return;
+      item = o.product_name || "conteúdo";
+    } else {
+      const { data: of } = await sb.from("offers").select("*").eq("id", p.offerId).maybeSingle();
+      if (!of || !["PRESENTED", "NEGOTIATING"].includes(of.offer_status) || of.order_id || of.recovery_sent_at || Date.parse(of.expiration_date) < Date.now()) return;
+      const { count } = await sb.from("orders").select("id", { count: "exact", head: true }).eq("workspace_id", ws).eq("lead_id", lead.id).gte("created_at", of.created_at);
+      if (count) return; // comprou outra coisa depois
+      const { data: cv } = await sb.from("conversations").select("last_message_at").eq("workspace_id", ws).eq("lead_id", lead.id).maybeSingle();
+      if (cv?.last_message_at && Date.now() - Date.parse(cv.last_message_at) < 3_600_000) return; // conversa em andamento
+      item = (of.items || []).map((i: any) => i.name).join(" + ") || "conteúdo";
+      offerId = of.id;
+      await sb.from("offers").update({ recovery_sent_at: new Date().toISOString() }).eq("id", of.id);
+    }
+    await send(bot, lead, { text: recoveryText(rules, p.kind === "pagamento" ? "pagamento" : "oferta", item, lead.name) });
+    await event(ws, lead.id, offerId, "RETOMADA", "reminder", null, null, { tipo: p.kind, item });
   }
   if (j.kind === "apagar") {
     const bot = await getBot(p.botId); if (!bot) return;

@@ -5,7 +5,9 @@
 import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
 import { prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } from "./content.ts";
 import { listContents, priceOf, selectContent, getContent, publicView, getPackDetails, getContentPreview, previewFor, isAvailable, Kind } from "./catalog.ts";
-import { validateCharge, paymentMatches } from "./pricing.ts";
+import { paymentMatches } from "./pricing.ts";
+import { rulesOf, calculateBundlePrice, validateOffer, counterFor, keyOf, upsertOffer, openOffer, recentlyRejected, event, setStage, ownedIds, cleanCombination,
+  upsellFor, scheduleRecovery, schedulePayReminder, optOut, commercialMemory } from "./sales.ts";
 import { identityOf, identityBlock, responseRules } from "./identity.ts";
 
 export const INTENTS = ["GREETING", "INTRODUCTION", "GENERAL_CONVERSATION", "PERSONAL_QUESTION", "CONTENT_INTEREST", "PHOTO_REQUEST", "VIDEO_REQUEST",
@@ -51,11 +53,12 @@ export const summarizeConversation = (ws: string, leadId: string, summary: strin
 /** get_context — representação estruturada do contexto (curto prazo, longo prazo, compras, preferências, estado, pagamento). */
 export async function getContext(t: Turn) {
   const ws = t.lead.workspace_id;
-  const [mem, purchases, pending, cat] = await Promise.all([
+  const [mem, purchases, pending, cat, commercial] = await Promise.all([
     retrieveMemory(ws, t.lead.id),
     getPurchaseHistory(ws, t.lead.id),
     sb.rpc("get_pending_orders", { p_ws: ws, p_customer: t.lead.id }).then((r) => (r.data || []).slice(0, 1)),
     catalogOf(t),
+    t.dry ? Promise.resolve(null) : commercialMemory(ws, t.lead.id),
   ]);
   const { summary, ...longTerm } = { summary: mem.last_interaction_summary, ...mem };
   delete (longTerm as any).last_interaction_summary;
@@ -73,6 +76,8 @@ export async function getContext(t: Turn) {
     last_offer: t.s.lastOffer ? { items: t.s.lastOffer.items, amount: brl(t.s.lastOffer.amount), accepted: !!t.s.lastOffer.accepted } : null,
     pending_order: pending[0] ? { order_id: pending[0].order_id, title: pending[0].title, amount: brl(pending[0].agreed_amount) } : null,
     previews_sent: (t.s.sent || []).length,
+    commercial_memory: commercial,
+    returning_after_hours: t.s.lastTurnAt ? Math.round((Date.now() - t.s.lastTurnAt) / 3_600_000) || undefined : undefined,
     catalog_summary: { photos: cat.filter((c) => c.kind === "PHOTO").length, videos: cat.filter((c) => c.kind === "VIDEO").length,
       packs: cat.filter((c) => c.kind === "PACK").length, other: cat.filter((c) => !["PHOTO", "VIDEO", "PACK"].includes(c.kind)).length },
   };
@@ -92,8 +97,13 @@ export const TOOL_SPECS = [
   { name: "get_content_details", description: "Detalhes de um conteúdo pelo id (c:...).", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
   { name: "get_pack_details", description: "O que vem exatamente num pack: lista de arquivos, quantos são, preço e economia em relação aos avulsos.", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
   { name: "get_content_preview", description: "Envia uma prévia grátis autorizada (nunca o arquivo pago). Com 'id', a prévia daquele conteúdo; sem 'id', a próxima disponível. Use quando a pessoa pedir para ver antes.", parameters: { type: "object", properties: { id: { type: "string" }, type: { type: "string", enum: ["PHOTO", "VIDEO"] } } } },
-  { name: "calculate_offer", description: "Avalia um valor para um ou mais itens. Sem 'offered_reais': devolve o preço. Com 'offered_reais' (proposta do cliente): diz se aceita ou qual contraproposta fazer. Nunca invente valores: use sempre o resultado.", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, offered_reais: { type: "number" } }, required: ["item_ids"] } },
-  { name: "generate_pix", description: "Cria o pedido e o Pix. SOMENTE depois que a pessoa aceitou claramente os itens e o valor. O valor tem que ser o preço cheio ou um valor aprovado por calculate_offer nesta conversa.", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, amount_reais: { type: "number" } }, required: ["item_ids", "amount_reais"] } },
+  { name: "calculate_offer", description: "Apresenta e negocia uma oferta (fica registrada). Sem valor: apresenta o preço. 'offered_reais' = valor que o cliente propôs (diz se aceita ou a contraproposta). 'budget_limit'=true quando o cliente diz que SÓ TEM aquele valor (traz alternativas que cabem). 'discount_request'=true quando pede desconto sem dizer valor. Com 2+ itens, aplica a regra de combo. Nunca invente valores.", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, offered_reais: { type: "number" }, budget_limit: { type: "boolean" }, discount_request: { type: "boolean" } }, required: ["item_ids"] } },
+  { name: "build_bundle", description: "Monta uma combinação de 2+ conteúdos (ex.: fotos + vídeo, dois vídeos) com o preço de combo autorizado. Tira itens já comprados e itens que já vêm dentro de um pack da lista; avisa se um pack sai mais em conta.", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } } }, required: ["item_ids"] } },
+  { name: "compare_products", description: "Compara 2+ conteúdos lado a lado (preço, quantidade de arquivos, duração, o que vem no pack, economia). Use quando a pessoa estiver em dúvida entre opções.", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } } }, required: ["item_ids"] } },
+  { name: "get_upsell", description: "Depois de uma compra CONFIRMADA, sugere até 3 conteúdos complementares que a pessoa ainda não tem. Só use se a conversa permitir (pessoa satisfeita, interessada); nunca logo após uma recusa.", parameters: { type: "object", properties: {} } },
+  { name: "register_decision", description: "Registra a decisão do cliente sobre a oferta: 'reject' (não quer), 'thinking' (vai pensar), 'cancel' (desistiu depois de pedir o Pix, antes de pagar).", parameters: { type: "object", properties: { decision: { type: "string", enum: ["reject", "thinking", "cancel"] }, reason: { type: "string" } }, required: ["decision"] } },
+  { name: "set_contact_preference", description: "Use quando a pessoa pedir para não receber mais mensagens (stop_messages=true) ou voltar a receber (false).", parameters: { type: "object", properties: { stop_messages: { type: "boolean" } }, required: ["stop_messages"] } },
+  { name: "generate_pix", description: "Cria o pedido e o Pix. SOMENTE depois que a pessoa aceitou claramente os itens e o valor. O valor tem que ser o preço (ou combo) ou um valor aprovado por calculate_offer. Se já houver Pix pendente dos mesmos itens, reenvia o mesmo (sem nova cobrança).", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, amount_reais: { type: "number" } }, required: ["item_ids", "amount_reais"] } },
   { name: "resend_pix", description: "Reenvia o Pix copia e cola do pedido pendente.", parameters: { type: "object", properties: {} } },
   { name: "check_payment", description: "Consulta o pagamento no sistema financeiro. Use quando a pessoa disser que pagou ou mandar comprovante. Só o resultado desta ferramenta confirma pagamento.", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
   { name: "get_order_status", description: "Situação de um pedido (pagamento e entregas).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
@@ -110,6 +120,14 @@ async function orderFor(t: Turn, orderId?: string) {
   q = orderId ? q.eq("id", orderId) : q.in("status", ["pendente", "pago", "divergente"]).order("created_at", { ascending: false }).limit(1);
   const { data } = await q.maybeSingle();
   return data as any;
+}
+
+async function resolveItems(t: Turn, raw: any): Promise<{ list: Item[]; ids: string[] } | { ok: false; error: string; valid_ids?: string[] }> {
+  const cat = await catalogOf(t);
+  const ids = [...new Set((Array.isArray(raw) ? raw : []).map(String))] as string[];
+  const list = ids.map((id) => cat.find((c) => c.id === id)).filter(Boolean) as Item[];
+  if (!list.length || list.length !== ids.length) return { ok: false, error: "item_invalido", valid_ids: cat.slice(0, 15).map((c) => c.id) };
+  return { list, ids };
 }
 
 export async function runTool(t: Turn, name: string, args: any): Promise<any> {
@@ -179,58 +197,204 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       return { ok: false, error: pv.error };
     }
     case "calculate_offer": {
+      // Negotiation Engine: situação → mínimo (servidor) → alternativas → opção compatível → aguarda a decisão
       const g = needAge(t); if (g) return g;
-      const cat = await catalogOf(t);
-      const ids = [...new Set((args.item_ids || []).map(String))];
-      const list = ids.map((id) => cat.find((c) => c.id === id)).filter(Boolean) as Item[];
-      if (!list.length || list.length !== ids.length) return { ok: false, error: "item_invalido", valid_ids: cat.slice(0, 15).map((c) => c.id) };
-      const v = validateCharge(list, 0);
-      if (!v.ok) return { ok: false, error: v.reason };
-      const key = ids.sort().join("+");
-      if (args.offered_reais == null) {
-        t.s.lastOffer = { items: ids, amount: v.list, accepted: false };
-        return { ok: true, items: list.map((i) => i.name), list_price: brl(v.list), can_negotiate: v.floor < v.list };
+      const r = await resolveItems(t, args.item_ids);
+      if ("error" in r) return r;
+      const { list, ids } = r;
+      const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
+      if (list.some((i) => owned.has(i.id))) return { ok: false, error: "ja_adquirido", items: list.filter((i) => owned.has(i.id)).map((i) => i.name), hint: "a pessoa já comprou isso; ofereça reenviar o arquivo (get_order_status / send_pack) em vez de vender de novo" };
+      const rules = rulesOf(t.ai);
+      const bundle = list.length > 1 ? calculateBundlePrice(list, rules) : null;
+      const listPrice = bundle ? bundle.price : list.reduce((a, i) => a + i.price_cents, 0);
+      const floor = list.reduce((a, i) => a + i.min_cents, 0);
+      const names = list.map((i) => i.name);
+      const offered = args.offered_reais == null ? null : Math.round(Number(args.offered_reais) * 100);
+      const budgetOnly = !!args.budget_limit;
+      const wantsDiscount = !!args.discount_request && offered == null;
+      const rejectedBefore = t.dry ? [] : await recentlyRejected(ws, t.lead.id, ids);
+      const save = async (offeredValue: number, status: "PRESENTED" | "NEGOTIATING" | "ACCEPTED", situation: string, decision: string) => {
+        t.s.lastOffer = { items: ids, amount: offeredValue, accepted: status === "ACCEPTED" };
+        if (t.dry) return null;
+        const of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, list, listPrice, offeredValue, status, rules, { customer: offered, type: bundle ? "BUNDLE" : undefined });
+        await event(ws, t.lead.id, of.id, situation, decision, offered, offeredValue, { itens: names });
+        await setStage(ws, t.lead.id, status === "ACCEPTED" ? "OFFER_ACCEPTED" : status === "NEGOTIATING" ? "NEGOTIATING" : "OFFER_PRESENTED", situation.toLowerCase(), of.id);
+        if (status !== "ACCEPTED") await scheduleRecovery(ws, t.lead.id, t.bot.id, of.id, rules);
+        else await cancelJobs(ws, "retomada", "leadId", t.lead.id);
+        return of;
+      };
+      const alternatives = async (budget: number) => {
+        const cat = await catalogOf(t);
+        return cat.filter((c) => !ids.includes(c.id) && !owned.has(c.id) && c.kind !== "PLAN" && c.min_cents <= budget)
+          .sort((a, b) => b.price_cents - a.price_cents).slice(0, 2)
+          .map((c) => ({ ...pub(c), price_for_budget: brl(Math.min(c.price_cents, Math.max(budget, c.min_cents))) }));
+      };
+      // 1) apresentação (sem proposta do cliente)
+      if (offered == null && !wantsDiscount) {
+        const of = await save(listPrice, "PRESENTED", "OFERTA_APRESENTADA", "present");
+        return { ok: true, offer_id: of?.id, items: names, price: brl(listPrice), price_reais: reais(listPrice),
+          separate_price: bundle && bundle.discount.cents ? brl(bundle.list) : undefined, combo_discount: bundle && bundle.discount.cents ? brl(bundle.discount.cents) : undefined,
+          can_negotiate: floor < listPrice, previously_rejected: rejectedBefore.length ? true : undefined,
+          hint: rejectedBefore.length ? "a pessoa já recusou isso há pouco; não insista na mesma oferta sem algo novo" : undefined };
       }
-      const offered = Math.round(Number(args.offered_reais) * 100);
-      if (offered >= v.floor) {
-        const amount = Math.min(offered, v.list);
-        t.s.lastOffer = { items: ids, amount, accepted: true };
-        return { ok: true, items: list.map((i) => i.name), accept: true, amount: brl(amount), amount_reais: reais(amount) };
-      }
-      // contraproposta em degraus: começa perto do preço cheio e só chega ao mínimo no fim
+      // 2) pedido de desconto sem valor → primeira contraproposta em degraus
       t.s.neg = t.s.neg || {};
+      const key = keyOf(ids);
+      if (wantsDiscount) {
+        const round = (t.s.neg[key] = (t.s.neg[key] || 0) + 1);
+        const counter = counterFor(listPrice, floor, round);
+        if (counter >= listPrice) { await save(listPrice, "PRESENTED", "SOLICITACAO_DE_DESCONTO", "refuse"); return { ok: true, accept: false, no_discount: true, price: brl(listPrice), hint: "não há desconto para este item; ofereça algo mais barato se fizer sentido" }; }
+        const of = await save(counter, "NEGOTIATING", "SOLICITACAO_DE_DESCONTO", "counter");
+        return { ok: true, offer_id: of?.id, items: names, situation: "SOLICITACAO_DE_DESCONTO", from: brl(listPrice), counter: brl(counter), counter_reais: reais(counter), final: counter === floor };
+      }
+      const v = validateOffer(list, offered!, listPrice);
+      // 3) proposta aceitável (inclui valor acima do preço: cobra só o preço)
+      if (v.valid) {
+        const amount = v.amount!;
+        const of = await save(amount, "ACCEPTED", "ACEITACAO", "accept");
+        return { ok: true, offer_id: of?.id, items: names, situation: offered! > listPrice ? "VALOR_ACIMA_DO_PRECO" : "CONTRAPROPOSTA_ACEITA", accept: true, amount: brl(amount), amount_reais: reais(amount),
+          note: offered! > listPrice ? `o preço é ${brl(listPrice)}; cobre só isso` : undefined, next: "se a pessoa confirmar, gere o Pix com esse valor" };
+      }
+      if (v.reason !== "abaixo_do_minimo") return { ok: false, error: v.reason };
+      // 4) abaixo do mínimo: orçamento real → alternativas; barganha → contraproposta em degraus
+      const alts = await alternatives(offered!);
+      if (budgetOnly) {
+        const of = await save(floor, "NEGOTIATING", "ORCAMENTO_BAIXO", alts.length ? "alternative" : "refuse");
+        return { ok: true, offer_id: of?.id, situation: "ORCAMENTO_BAIXO", accept: false, items: names, lowest_for_these_items: brl(floor),
+          alternatives_in_budget: alts.length ? alts : undefined,
+          hint: alts.length ? "não dá nesse valor; apresente UMA alternativa que cabe no orçamento e espere a decisão" : "não há nada nesse orçamento; diga com carinho, sem pressionar" };
+      }
       const round = (t.s.neg[key] = (t.s.neg[key] || 0) + 1);
-      const steps = [0.8, 0.55, 0.3, 0];
-      const counter = Math.max(v.floor, Math.round((v.floor + (v.list - v.floor) * steps[Math.min(round - 1, steps.length - 1)]) / 100) * 100);
-      t.s.lastOffer = { items: ids, amount: counter, accepted: false };
-      const cheaper = counter === v.floor
-        ? (await catalogOf(t)).filter((c) => !ids.includes(c.id) && c.price_cents <= Math.max(offered, 100) && c.kind !== "PLAN").sort((a, b) => b.price_cents - a.price_cents).slice(0, 2).map(pub)
-        : [];
-      return { ok: true, items: list.map((i) => i.name), list_price: brl(v.list), accept: false, counter: brl(counter), counter_reais: reais(counter), final: counter === v.floor,
-        alternatives_in_budget: cheaper.length ? cheaper : undefined,
-        hint: counter === v.floor ? "este é o menor valor possível; se não der, ofereça um item mais barato" : "faça a contraproposta com naturalidade" };
+      const counter = counterFor(listPrice, floor, round);
+      const of = await save(counter, "NEGOTIATING", "CONTRAPROPOSTA", "counter");
+      return { ok: true, offer_id: of?.id, situation: "CONTRAPROPOSTA", accept: false, items: names, list_price: brl(listPrice), counter: brl(counter), counter_reais: reais(counter),
+        final: counter === floor, alternatives_in_budget: counter === floor && alts.length ? alts : undefined,
+        hint: counter === floor ? "este é o menor valor possível; se não der, ofereça a alternativa" : "faça a contraproposta com naturalidade" };
+    }
+    case "build_bundle": {
+      // Cross-sell: combina itens com a regra de combo autorizada; tira o que já foi comprado e o que já vem dentro de um pack da lista
+      const g = needAge(t); if (g) return g;
+      const r = await resolveItems(t, args.item_ids);
+      if ("error" in r) return r;
+      const c = t.dry ? { kept: r.list, removedOwned: [], removedInside: [] } : await cleanCombination(ws, t.lead.id, r.list);
+      if (c.kept.length < 2) return { ok: false, error: "combinacao_invalida", removed_already_owned: c.removedOwned, removed_inside_pack: c.removedInside, hint: "sobrou menos de 2 itens; ofereça o item sozinho" };
+      const rules = rulesOf(t.ai);
+      const b = calculateBundlePrice(c.kept, rules);
+      const ids = c.kept.map((i) => i.id);
+      t.s.lastOffer = { items: ids, amount: b.price, accepted: false };
+      let offerId: string | undefined;
+      if (!t.dry) {
+        const of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, c.kept, b.price, b.price, "PRESENTED", rules, { type: "BUNDLE" });
+        offerId = of.id;
+        await event(ws, t.lead.id, of.id, "COMBINACAO", "present", null, b.price, { itens: c.kept.map((i) => i.name), separado: b.list });
+        await setStage(ws, t.lead.id, "OFFER_PRESENTED", "combinação apresentada", of.id);
+        await scheduleRecovery(ws, t.lead.id, t.bot.id, of.id, rules);
+      }
+      // um pack existente pode sair mais em conta que a combinação
+      const cat = await catalogOf(t);
+      const packs = cat.filter((x) => x.kind === "PACK" && !ids.includes(x.id) && x.price_cents <= b.price);
+      return { ok: true, offer_id: offerId, items: c.kept.map((i) => i.name), item_ids: ids, separate_price: brl(b.list), bundle_price: brl(b.price), bundle_price_reais: reais(b.price),
+        discount: b.discount.cents ? brl(b.discount.cents) : undefined, removed_already_owned: c.removedOwned.length ? c.removedOwned : undefined,
+        removed_inside_pack: c.removedInside.length ? c.removedInside : undefined, cheaper_pack: packs[0] ? pub(packs[0]) : undefined };
+    }
+    case "compare_products": {
+      const g = needAge(t); if (g) return g;
+      const r = await resolveItems(t, args.item_ids);
+      if ("error" in r) return r;
+      const out = [];
+      for (const i of r.list.slice(0, 4)) {
+        const d = i.id.startsWith("c:") ? (i.kind === "PACK" ? await getPackDetails(ws, i.id) : publicView((await getContent(ws, i.id))!)) : null;
+        out.push({ id: i.id, type: i.kind, name: i.name, price: brl(i.price_cents), description: i.description || undefined,
+          files: (d as any)?.files, photos: (d as any)?.photos, videos: (d as any)?.videos, duration_seconds: (d as any)?.duration_seconds,
+          includes: (d as any)?.items?.map((x: any) => x.title), savings_vs_separate: (d as any)?.savings_cents ? brl((d as any).savings_cents) : undefined });
+      }
+      return { ok: true, comparison: out, hint: "compare de forma honesta, com base só nesses dados" };
+    }
+    case "get_upsell": {
+      const g = needAge(t); if (g) return g;
+      if (t.dry) return { ok: true, simulated: true, suggestions: [] };
+      const { data: lead } = await sb.from("leads").select("do_not_contact").eq("workspace_id", ws).eq("id", t.lead.id).maybeSingle();
+      const u = await upsellFor(ws, t.lead.id, await catalogOf(t));
+      if (!u.ok) return { ok: false, error: u.error };
+      return { ok: true, bought: u.bought, suggestions: u.suggestions.map(pub), opt_out: lead?.do_not_contact || undefined,
+        hint: "sugira no máximo UMA opção, de leve, só se a conversa permitir; se a pessoa não quiser, não insista" };
+    }
+    case "register_decision": {
+      const d = String(args.decision || "");
+      if (!["reject", "thinking", "cancel"].includes(d)) return { ok: false, error: "decisao_invalida" };
+      if (t.dry) return { ok: true, simulated: true };
+      const of = await openOffer(ws, t.lead.id);
+      if (d === "thinking") {
+        await event(ws, t.lead.id, of?.id || null, "CLIENTE_INDECISO", "wait", null, null, { motivo: args.reason || null });
+        return { ok: true, recorded: "indeciso", hint: "dê espaço; não repita a oferta agora" };
+      }
+      if (of) await sb.from("offers").update({ offer_status: d === "cancel" ? "CANCELLED" : "REJECTED" }).eq("id", of.id);
+      await event(ws, t.lead.id, of?.id || null, d === "cancel" ? "CANCELAMENTO" : "RECUSA", d, null, null, { motivo: args.reason || null });
+      await cancelJobs(ws, "retomada", "leadId", t.lead.id);
+      let pendingOrder: string | undefined;
+      if (d === "cancel") {
+        // o Pix já gerado não é apagado (o motor de pagamentos não é alterado); só param os lembretes dele
+        const { data: ords } = await sb.from("orders").select("id").eq("workspace_id", ws).eq("lead_id", t.lead.id).eq("status", "pendente");
+        for (const o of ords || []) { await cancelJobs(ws, "recuperacao", "orderId", o.id); pendingOrder = o.id; }
+      }
+      await setStage(ws, t.lead.id, "LOST", d === "cancel" ? "desistiu antes de pagar" : "recusou a oferta", of?.id);
+      return { ok: true, recorded: d === "cancel" ? "cancelado" : "recusado", offer_id: of?.id,
+        note: pendingOrder ? "o Pix já gerado não será cobrado se não for pago; ele expira sozinho e não haverá mais lembretes" : undefined,
+        hint: "respeite a decisão; não ofereça de novo agora" };
+    }
+    case "set_contact_preference": {
+      if (t.dry) return { ok: true, simulated: true };
+      if (args.stop_messages) { await optOut(ws, t.lead.id); return { ok: true, opted_out: true, hint: "confirme que não vai mais mandar mensagens por conta própria" }; }
+      await sb.from("leads").update({ do_not_contact: false, do_not_contact_at: null }).eq("workspace_id", ws).eq("id", t.lead.id);
+      return { ok: true, opted_out: false };
     }
     case "generate_pix": {
       const g = needAge(t); if (g) return g;
-      const cat = await catalogOf(t);
-      const ids = [...new Set((args.item_ids || []).map(String))];
-      const list = ids.map((id) => cat.find((c) => c.id === id)).filter(Boolean) as Item[];
-      if (!list.length || list.length !== ids.length) return { ok: false, error: "item_invalido" };
+      const r = await resolveItems(t, args.item_ids);
+      if ("error" in r) return { ok: false, error: r.error };
+      const { list, ids } = r;
       const amount = Math.round(Number(args.amount_reais) * 100);
-      const v = validateCharge(list, amount);
-      if (!v.ok) return { ok: false, error: v.reason };
-      if (amount < v.floor) return { ok: false, error: "abaixo_do_minimo", hint: "use calculate_offer com a proposta da pessoa" };
-      if (amount > v.list) return { ok: false, error: "acima_do_preco" };
-      const approved = amount === v.list || (t.s.lastOffer && t.s.lastOffer.items.slice().sort().join("+") === ids.slice().sort().join("+") && t.s.lastOffer.amount === amount);
-      if (!approved) return { ok: false, error: "valor_nao_aprovado", hint: "valide o valor com calculate_offer antes" };
+      if (!t.dry) {
+        const owned = await ownedIds(ws, t.lead.id);
+        if (list.some((i) => owned.has(i.id))) return { ok: false, error: "ja_adquirido", hint: "não venda de novo o que a pessoa já tem" };
+        // pedido pendente para os mesmos itens → reaproveita (não cria cobrança duplicada)
+        const { data: pend } = await sb.from("offers").select("order_id,offered_value").eq("workspace_id", ws).eq("lead_id", t.lead.id).not("order_id", "is", null)
+          .eq("offer_status", "ACCEPTED").order("created_at", { ascending: false }).limit(5);
+        for (const p of pend || []) {
+          const { data: o } = await sb.from("orders").select("id,status,pix_code,amount_cents,bump_cents").eq("workspace_id", ws).eq("id", p.order_id).maybeSingle();
+          const { data: its } = await sb.from("order_items").select("content_id,product_id").eq("workspace_id", ws).eq("order_id", p.order_id);
+          const same = keyOf((its || []).map((x: any) => x.content_id ? "c:" + x.content_id : x.product_id)) === keyOf(ids);
+          if (o?.status === "pendente" && same) {
+            t.queue.push({ text: `Pix copia e cola 👇\n\n${o.pix_code}` });
+            return { ok: true, existing_order: true, order_id: o.id, amount: brl(o.amount_cents + (o.bump_cents || 0)), pix_sent_after_your_message: true, hint: "já existia um pedido aguardando pagamento; reenviei o mesmo Pix (nenhuma cobrança nova)" };
+          }
+        }
+      }
+      const rules = rulesOf(t.ai);
+      const bundle = list.length > 1 ? calculateBundlePrice(list, rules) : null;
+      const listPrice = bundle ? bundle.price : list.reduce((a, i) => a + i.price_cents, 0);
+      const v = validateOffer(list, amount, listPrice);
+      if (!v.valid) return { ok: false, error: v.reason, hint: "use calculate_offer com a proposta da pessoa" };
+      if (amount > listPrice) return { ok: false, error: "acima_do_preco", hint: `o preço é ${brl(listPrice)}` };
+      // a oferta precisa existir e ter esse valor (preço cheio é aceito direto)
+      let of = t.dry ? null : await openOffer(ws, t.lead.id, ids);
+      const approvedBySession = t.s.lastOffer && keyOf(t.s.lastOffer.items) === keyOf(ids) && t.s.lastOffer.amount === amount;
+      if (amount !== listPrice && !(of && of.offered_value === amount) && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: "valide o valor com calculate_offer antes" };
       if (t.dry) { t.s.dryCharge = { items: ids, amount: amount / 100 }; return { ok: true, simulated: true, order_id: "teste", amount: brl(amount) }; }
+      if (!of) of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, list, listPrice, amount, "ACCEPTED", rules, { type: bundle ? "BUNDLE" : undefined });
+      else if (of.offer_status !== "ACCEPTED") await sb.from("offers").update({ offer_status: "ACCEPTED", offered_value: amount }).eq("id", of.id);
+      await event(ws, t.lead.id, of.id, "ACEITACAO", "order", null, amount, { itens: list.map((i) => i.name) });
+      await setStage(ws, t.lead.id, "OFFER_ACCEPTED", "aceitou a oferta", of.id);
       await cancelJobs(ws, "lembrete", "leadId", t.lead.id);
+      await cancelJobs(ws, "retomada", "leadId", t.lead.id);
       await sb.from("leads").update({ saw_offer: true }).eq("workspace_id", ws).eq("id", t.lead.id);
       t.s.pending = { custom: { items: ids, amount, resolved: list.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: i.price_cents })) }, bumps: [], idx: 99, via: "chat" };
-      const r = await createPix(t.bot, t.lead, t.agent, t.products, t.s, { queue: t.queue });
-      if (r.error) return { ok: false, error: r.error, hint: "diga que vai verificar e já volta; a equipe foi avisada" };
+      const pr = await createPix(t.bot, t.lead, t.agent, t.products, t.s, { queue: t.queue });
+      if (pr.error) return { ok: false, error: pr.error, hint: "diga que vai verificar e já volta; a equipe foi avisada" };
+      await sb.from("offers").update({ order_id: pr.orderId }).eq("id", of.id);
+      await schedulePayReminder(ws, t.lead.id, t.bot.id, pr.orderId!, rules);
       t.s.lastOffer = { items: ids, amount, accepted: true };
-      return { ok: true, order_id: r.orderId, amount: brl(amount), pix_sent_after_your_message: true };
+      return { ok: true, order_id: pr.orderId, offer_id: of.id, amount: brl(amount), pix_sent_after_your_message: true, note: "pedido criado; pagamento ainda NÃO confirmado" };
     }
     case "resend_pix": {
       const o = await orderFor(t);
@@ -336,6 +500,19 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 - Quando a pessoa disser o nome, chame save_customer_memory com {"nome": ...} no mesmo turno. Se o contexto trouxer o nome, use-o ao cumprimentar quem voltou.
 ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precisa estar confirmada (register_age). Menor de idade: encerre com educação. Conversa charmosa e sugestiva, sem descrições sexuais explícitas; sem encontros, chamadas, conteúdo ao vivo ou promessa de relacionamento.` : ""}
 - Reclamação, reembolso, pedido de humano ou algo que você não resolve: request_human_support.
+
+# VENDA (natural, sem pressão — o servidor decide os valores)
+- Use "commercial_memory" do contexto: oferta em aberto, o que foi recusado, valores aceitos. Não repita uma oferta recusada sem algo novo. Varie as frases; nada de mensagem de vendedor repetida.
+- Cliente propõe valor → calculate_offer com offered_reais. "Só tenho X" → calculate_offer com offered_reais=X e budget_limit=true; se não der, apresente UMA alternativa que caiba e espere a decisão. Pede desconto sem valor → discount_request=true.
+- Valor acima do preço: cobre só o preço (o sistema já limita).
+- Quer 2+ itens → build_bundle (ou calculate_offer com os itens). Em dúvida entre opções → compare_products.
+- Já comprou o item → não venda de novo; ofereça reenviar.
+- Já existe Pix pendente → não crie outro; o generate_pix reenvia o mesmo.
+- "Não quero", "deixa" → register_decision reject. "Vou pensar" → register_decision thinking. Desistiu depois do Pix → register_decision cancel. Respeite e não insista.
+- Oferta aceita NÃO é pagamento; pagamento confirmado NÃO é entrega. Fale de cada um só quando a ferramenta confirmar.
+- Depois de compra confirmada e conversa amistosa, pode usar get_upsell e sugerir UMA opção, de leve, uma vez.
+- Pediu para não receber mensagens → set_contact_preference stop_messages=true.
+- Quem volta depois de um tempo (returning_after_hours): retome com naturalidade a oferta em aberto, se houver, sem cobrar.
 - Salve fatos úteis que a pessoa contar (nome, preferências, interesses) com save_customer_memory. Nunca dados sensíveis.
 ${lines(ai.rules)}
 ${ai.limits ? `\n# LIMITES (nunca faça)\n${lines(ai.limits)}` : ""}
@@ -417,6 +594,8 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     await updateMemory(lead.workspace_id, lead.id, { nome });
     if (!lead.name || /^\d+$/.test(lead.name) || lead.name === "Cliente") { await sb.from("leads").update({ name: nome }).eq("workspace_id", lead.workspace_id).eq("id", lead.id); lead.name = nome; }
   }
+  // opt-out dito no texto também é respeitado pelo servidor
+  if (!dry && /(n[aã]o (me )?(mand[ae]|envi[ae]) mais( mensage)?|para(r)? de me mandar|pare de (me )?mandar|n[aã]o quero (mais )?receber|me tira (da|dessa) lista)/i.test(text)) await optOut(lead.workspace_id, lead.id);
   const channel = bot.platform === "telegram" ? "Telegram" : "WhatsApp";
   const ctx = await getContext(t);
   s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-16);
@@ -484,7 +663,10 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   // registro + memória
   s.hist.push({ role: "assistant", content: replies.join("\n") });
   s.state = state;
+  s.lastTurnAt = Date.now();
   await setSession(lead, s);
+  // funil: interesse demonstrado (as etapas de oferta/pedido/pagamento são marcadas pelas ferramentas e pelo banco)
+  if (intents.some((x: string) => ["CONTENT_INTEREST", "PHOTO_REQUEST", "VIDEO_REQUEST", "PACK_REQUEST", "PRICE_INQUIRY"].includes(x))) await setStage(lead.workspace_id, lead.id, "INTERESTED", "demonstrou interesse");
   await sb.from("conversations").update({ current_stage: state }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
   if (final?.summary) await summarizeConversation(lead.workspace_id, lead.id, String(final.summary));
   await agentLog(lead.workspace_id, lead.id, bot.agent_id, "turno", true, { intents, state, action, tools: t.tools, enviados: t.queue.length });

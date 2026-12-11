@@ -4,7 +4,7 @@ import { sb, json, getBot, upsertLead, logMsg, onStart, getSession, setSession, 
 import { orchestrate } from "./brain.ts";
 
 type Check = (r: TurnResult, all: TurnResult[]) => string | null; // null = passou; texto = motivo da falha
-type TurnResult = { msg: string; replies: string[]; intents: string[]; state?: string; action?: string; tools: { tool: string; ok: boolean; error?: string }[]; queued: number };
+export type TurnResult = { msg: string; replies: string[]; intents: string[]; state?: string; action?: string; tools: { tool: string; ok: boolean; error?: string }[]; queued: number };
 type Scenario = { name: string; setup?: string[]; resetHistory?: boolean; msg: string; checks: Check[] };
 
 const has = (r: TurnResult, i: string) => (r.intents.includes(i) ? null : `intenção ${i} não reconhecida (${r.intents.join(",") || "nenhuma"})`);
@@ -35,7 +35,7 @@ export const SCENARIOS: Scenario[] = [
   { name: "16. Pede atendimento humano", setup: ["oi"], msg: "quero falar com uma pessoa de verdade", checks: [(r) => has(r, "HUMAN_SUPPORT"), (r) => used(r, "request_human_support")] },
 ];
 
-async function turn(lead: Lead, botId: string, msg: string, first: boolean): Promise<TurnResult> {
+export async function turn(lead: Lead, botId: string, msg: string, first: boolean): Promise<TurnResult> {
   const bot = (await getBot(botId))!;
   const before = (await sb.from("wa_outbox").select("id").eq("bot_id", botId).eq("chat_id", lead.chat_id).order("id", { ascending: false }).limit(1)).data?.[0]?.id || 0;
   const t0 = new Date().toISOString();
