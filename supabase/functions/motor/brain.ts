@@ -179,6 +179,20 @@ async function dropOverlappingPacks(t: Turn, list: Item[]) {
   const drop = new Set(packs.filter((p) => (files.get(stripId(p.id)) || []).some((f) => listed.has("c:" + f.id))).map((p) => p.id));
   return drop.size ? list.filter((i) => !drop.has(i.id)) : list;
 }
+/** Conteúdos extras (fotos/vídeos que a pessoa ainda não tem, fora dos packs escolhidos) cujos preços base cabem na sobra. */
+async function fillToValue(t: Turn, chosen: Item[], remaining: number) {
+  const ws = t.lead.workspace_id;
+  const owned = await ownedIds(ws, t.lead.id);
+  const packs = chosen.filter((i) => i.kind === "PACK").map((i) => stripId(i.id));
+  const inside = new Set<string>();
+  if (packs.length) for (const fs of (await packFiles(ws, packs)).values()) for (const f of fs) inside.add("c:" + f.id);
+  const ids = new Set(chosen.map((i) => i.id));
+  const pool = (await catalogOf(t)).filter((c) => (c.kind === "PHOTO" || c.kind === "VIDEO") && c.id.startsWith("c:") && !ids.has(c.id) && !owned.has(c.id) && !inside.has(c.id))
+    .sort((a, b) => b.price_cents - a.price_cents);
+  const out: Item[] = [];
+  for (const c of pool) if (c.price_cents <= remaining) { out.push(c); remaining -= c.price_cents; }
+  return out;
+}
 async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules: Rules) {
   const ws = t.lead.workspace_id;
   const base = list.reduce((a, i) => a + i.price_cents, 0), floor = list.reduce((a, i) => a + i.min_cents, 0);
@@ -550,8 +564,14 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const approvedBySession = t.s.lastOffer && keyOf(t.s.lastOffer.items) === keyOf(ids) && t.s.lastOffer.amount === amt;
       // valor livre: o valor dito pelo cliente vale direto só se não for desconto sobre o preço base desses itens;
       // abaixo do base, precisa de oferta negociada para ESTES itens (evita trocar o item pedido por um pack, por exemplo)
-      const baseSum = list.reduce((a, i) => a + i.price_cents, 0);
+      let baseSum = list.reduce((a, i) => a + i.price_cents, 0);
       const saidByCustomer = free && customerNumbers(t).has(amt) && amt >= baseSum;
+      // valor livre: pagou acima do preço base do que escolheu → completa com conteúdos que cabem na sobra ("quanto mais manda, mais recebe")
+      let bonus: Item[] = [];
+      if (free && !t.dry && amt > baseSum) {
+        bonus = await fillToValue(t, list, amt - baseSum);
+        if (bonus.length) { list = [...list, ...bonus]; ids = list.map((i) => i.id); baseSum = list.reduce((a, i) => a + i.price_cents, 0); }
+      }
       if (amt !== listPrice && !(of && of.offered_value === amt) && !saidByCustomer && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: free ? "use um valor que a pessoa disse ou que você propôs pelo calculate_offer" : "valide o valor com calculate_offer antes" };
       if (t.dry) { t.s.dryCharge = { items: ids, amount: amt / 100 }; return { ok: true, simulated: true, order_id: "teste", amount: brl(amt) }; }
       if (!of) of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, list, listPrice, amt, "ACCEPTED", rules, { type: bundle ? "BUNDLE" : undefined });
@@ -568,6 +588,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       await schedulePayReminder(ws, t.lead.id, t.bot.id, pr.payment.order_id, rules);
       t.s.lastOffer = { items: ids, amount: amt, accepted: true };
       return { ok: true, order_id: pr.payment.order_id, offer_id: of.id, amount: brl(amt), payment_status: pr.payment.payment_status, expires_at: pr.payment.expiration_date,
+        bonus_added: bonus.length ? `${bonus.length} conteúdo(s) extra à altura do valor` : undefined,
         pix_sent_after_your_message: true, note: "pedido criado; pagamento ainda NÃO confirmado" };
     }
     case "resend_pix": {
