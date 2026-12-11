@@ -30,8 +30,8 @@ export const handler = async (req: Request): Promise<Response> => {
   // ---------- canal de teste (um bot da extensão por cenário, agente de teste da Gabi)
   const ensureBot = async (label: string) => {
     const name = `Teste E2E F8 (${label})`;
-    const { data: found } = await sb.from("bots").select("id").eq("workspace_id", ws).eq("display_name", name).maybeSingle();
-    let id = found?.id;
+    const { data: found } = await sb.from("bots").select("id").eq("workspace_id", ws).eq("display_name", name).order("created_at").limit(1);
+    let id = found?.[0]?.id;
     if (!id) { const { data } = await sb.from("bots").insert({ workspace_id: ws, agent_id: AGENT, platform: "whatsapp", instance: "ext", status: "ativo", display_name: name }).select("id").single(); id = data!.id; }
     let { data: tk } = await sb.from("bot_tokens").select("token").eq("bot_id", id).maybeSingle();
     if (!tk) { const token = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, ""); await sb.from("bot_tokens").insert({ bot_id: id, token, webhook_secret: crypto.randomUUID() }); tk = { token }; }
