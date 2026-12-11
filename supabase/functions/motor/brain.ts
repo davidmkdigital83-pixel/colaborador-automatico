@@ -159,13 +159,13 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const key = ids.sort().join("+");
       if (args.offered_reais == null) {
         t.s.lastOffer = { items: ids, amount: v.list, accepted: false };
-        return { ok: true, list_price: brl(v.list), can_negotiate: v.floor < v.list };
+        return { ok: true, items: list.map((i) => i.name), list_price: brl(v.list), can_negotiate: v.floor < v.list };
       }
       const offered = Math.round(Number(args.offered_reais) * 100);
       if (offered >= v.floor) {
         const amount = Math.min(offered, v.list);
         t.s.lastOffer = { items: ids, amount, accepted: true };
-        return { ok: true, accept: true, amount: brl(amount), amount_reais: reais(amount) };
+        return { ok: true, items: list.map((i) => i.name), accept: true, amount: brl(amount), amount_reais: reais(amount) };
       }
       // contraproposta em degraus: começa perto do preço cheio e só chega ao mínimo no fim
       t.s.neg = t.s.neg || {};
@@ -173,7 +173,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const steps = [0.8, 0.55, 0.3, 0];
       const counter = Math.max(v.floor, Math.round((v.floor + (v.list - v.floor) * steps[Math.min(round - 1, steps.length - 1)]) / 100) * 100);
       t.s.lastOffer = { items: ids, amount: counter, accepted: false };
-      return { ok: true, accept: false, counter: brl(counter), counter_reais: reais(counter), final: counter === v.floor,
+      return { ok: true, items: list.map((i) => i.name), list_price: brl(v.list), accept: false, counter: brl(counter), counter_reais: reais(counter), final: counter === v.floor,
         hint: counter === v.floor ? "este é o menor valor possível; se não der, ofereça um item mais barato" : "faça a contraproposta com naturalidade" };
     }
     case "generate_pix": {
@@ -296,6 +296,9 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 - "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado. Nunca diga que liberou ou entregou sem confirmação.
 - Entregas só de pedidos pagos (send_photo / send_video / send_pack). Prévias só pela send_preview.
 - Se uma ferramenta falhar, não finja sucesso: diga com naturalidade que vai verificar.
+- A liberação do conteúdo é AUTOMÁTICA quando o pagamento cai: não peça para a pessoa avisar nem para mandar comprovante (comprovante não libera nada).
+- Não presuma o gênero da pessoa (evite "tranquila/tranquilo", "querida/querido") até ela deixar claro.
+- Quando a pessoa disser o nome, chame save_customer_memory com {"nome": ...} no mesmo turno. Se o contexto trouxer o nome, use-o ao cumprimentar quem voltou.
 ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precisa estar confirmada (register_age). Menor de idade: encerre com educação. Conversa charmosa e sugestiva, sem descrições sexuais explícitas; sem encontros, chamadas, conteúdo ao vivo ou promessa de relacionamento.` : ""}
 - Reclamação, reembolso, pedido de humano ou algo que você não resolve: request_human_support.
 - Salve fatos úteis que a pessoa contar (nome, preferências, interesses) com save_customer_memory. Nunca dados sensíveis.
@@ -305,8 +308,13 @@ ${ai.limits ? `\n# LIMITES (nunca faça)\n${lines(ai.limits)}` : ""}
 # ESTADOS DA CONVERSA (mude só quando o contexto justificar; enviar mensagem não avança estado)
 ${STATES.join(", ")}
 
-# INTENÇÕES POSSÍVEIS (uma mensagem pode ter várias; considere o histórico)
-${INTENTS.join(", ")}
+# INTENÇÕES (marque TODAS que se aplicam à última mensagem; use a mais específica)
+- GREETING: cumprimento. INTRODUCTION: a pessoa diz o próprio nome ou se apresenta. GENERAL_CONVERSATION: papo sem ligação com compra.
+- PERSONAL_QUESTION: pergunta sobre você (idade, estudo, cidade, família, se é IA).
+- CONTENT_INTEREST: interesse genérico no conteúdo. PHOTO_REQUEST: pede/pergunta por fotos. VIDEO_REQUEST: pede/pergunta por vídeos. PACK_REQUEST: pede/pergunta por pack.
+- PRICE_INQUIRY: pergunta valor. NEGOTIATION: propõe outro valor ou pede desconto. PURCHASE_INTENT: aceita/decide comprar. OBJECTION: hesita (caro, depois, não sei).
+- PAYMENT_QUESTION: dúvida sobre como pagar. PAYMENT_CONFIRMATION: diz que pagou ou manda comprovante. DELIVERY_REQUEST: cobra o conteúdo comprado.
+- POST_PURCHASE: fala depois de receber. COMPLAINT: reclama. CLOSING: se despede. HUMAN_SUPPORT: quer falar com pessoa.
 
 # AÇÕES POSSÍVEIS
 ${ACTIONS.join(", ")}
@@ -314,7 +322,7 @@ ${ACTIONS.join(", ")}
 # SAÍDA FINAL
 Depois de usar as ferramentas necessárias, responda SOMENTE com um JSON:
 {"intents": [intenções da ÚLTIMA mensagem], "state": "estado atual", "action": "ação principal deste turno",
- "replies": ["1 ou 2 mensagens curtas"], "summary": "1 frase resumindo a conversa até agora (para memória)"}`;
+ "replies": ["1 ou 2 mensagens curtas"], "summary": "1 frase com o que a pessoa disse ou decidiu (sem valores que não vieram das ferramentas)"}`;
 }
 
 async function callOpenAI(key: string, model: string | undefined, messages: any[], withTools: boolean) {
@@ -367,6 +375,13 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     if (m && Number(m[1]) >= 18) s.ageOk = true;
   }
 
+  // nome dito no texto também é guardado pelo servidor
+  const nm = text.match(/\b(?:me chamo|meu nome (?:é|e)|pode me chamar de|aqui (?:é|e) o|aqui (?:é|e) a)\s+([A-Za-zÀ-ÿ]{2,20})/i);
+  if (nm && !dry) {
+    const nome = nm[1][0].toUpperCase() + nm[1].slice(1).toLowerCase();
+    await updateMemory(lead.workspace_id, lead.id, { nome });
+    if (!lead.name || /^\d+$/.test(lead.name) || lead.name === "Cliente") { await sb.from("leads").update({ name: nome }).eq("workspace_id", lead.workspace_id).eq("id", lead.id); lead.name = nome; }
+  }
   const channel = bot.platform === "telegram" ? "Telegram" : "WhatsApp";
   const ctx = await getContext(t);
   s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-16);
