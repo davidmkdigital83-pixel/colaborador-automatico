@@ -7,7 +7,7 @@ import { prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } fro
 import { listContents, priceOf, selectContent, getContent, publicView, getPackDetails, getContentPreview, previewFor, isAvailable, packFiles, stripId, Kind } from "./catalog.ts";
 import { paymentMatches } from "./pricing.ts";
 import { rulesOf, calculateBundlePrice, validateOffer, counterFor, keyOf, upsertOffer, openOffer, recentlyRejected, event, setStage, ownedIds, cleanCombination,
-  upsellFor, scheduleRecovery, schedulePayReminder, optOut, commercialMemory } from "./sales.ts";
+  upsellFor, scheduleRecovery, schedulePayReminder, optOut, commercialMemory, raiseFor, surpriseSelection, Rules } from "./sales.ts";
 import { identityOf, identityBlock, responseRules } from "./identity.ts";
 
 export const INTENTS = ["GREETING", "INTRODUCTION", "GENERAL_CONVERSATION", "PERSONAL_QUESTION", "CONTENT_INTEREST", "PHOTO_REQUEST", "VIDEO_REQUEST",
@@ -25,6 +25,14 @@ export type Turn = {
   queue: Out[]; tools: ToolLog[]; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string;
 };
 
+/** Só para as rotas de teste: força opções do agente para um contato de teste (ex.: modo de preço). */
+export const testAiOverride = new Map<string, Record<string, unknown>>();
+/** Números que o cliente disse (mensagem atual + últimas mensagens dele), em centavos. */
+function customerNumbers(t: Turn) {
+  const texts = [t.userText || "", ...(t.s.hist || []).filter((h: any) => h.role === "user").slice(-4).map((h: any) => h.content)];
+  return new Set(texts.join(" ").replace(/\d+\s*anos/gi, "").match(/\d+(?:[.,]\d{1,2})?/g)?.map((x) => Math.round(Number(x.replace(",", ".")) * 100)) || []);
+}
+
 // ============================================================ CONTEXT ENGINE + MEMORY ENGINE
 async function catalogOf(t: Turn): Promise<Item[]> {
   if (t.catalog) return t.catalog;
@@ -35,6 +43,8 @@ async function catalogOf(t: Turn): Promise<Item[]> {
   const inv = (await listContents(t.lead.workspace_id, { agentId: t.bot.agent_id || null })).map((c) => ({ id: "c:" + c.id, kind: c.kind, name: c.name,
     description: c.description, price_cents: priceOf(c).current, min_cents: priceOf(c).minimum, files: c.files }));
   t.catalog = [...inv, ...legacy];
+  const r = rulesOf(ai);
+  if (r.free) t.catalog = t.catalog.map((i) => ({ ...i, min_cents: r.freeMin })); // preço cadastrado vira só referência (preço base)
   return t.catalog;
 }
 /** retrieve_memory */
@@ -104,7 +114,7 @@ export const TOOL_SPECS = [
   { name: "get_upsell", description: "Depois de uma compra CONFIRMADA, sugere até 3 conteúdos complementares que a pessoa ainda não tem. Só use se a conversa permitir (pessoa satisfeita, interessada); nunca logo após uma recusa.", parameters: { type: "object", properties: {} } },
   { name: "register_decision", description: "Registra a decisão do cliente sobre a oferta: 'reject' (não quer), 'thinking' (vai pensar), 'cancel' (desistiu depois de pedir o Pix, antes de pagar).", parameters: { type: "object", properties: { decision: { type: "string", enum: ["reject", "thinking", "cancel"] }, reason: { type: "string" } }, required: ["decision"] } },
   { name: "set_contact_preference", description: "Use quando a pessoa pedir para não receber mais mensagens (stop_messages=true) ou voltar a receber (false).", parameters: { type: "object", properties: { stop_messages: { type: "boolean" } }, required: ["stop_messages"] } },
-  { name: "generate_pix", description: "Cria o pedido e o Pix. amount_reais em REAIS (ex.: 30 para R$ 30,00). SOMENTE depois que a pessoa aceitou claramente os itens e o valor. O valor tem que ser o preço (ou combo) ou um valor aprovado por calculate_offer. Se já houver Pix pendente dos mesmos itens, reenvia o mesmo (sem nova cobrança).", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, amount_reais: { type: "number" } }, required: ["item_ids", "amount_reais"] } },
+  { name: "generate_pix", description: "Cria o pedido e o Pix. amount_reais em REAIS (ex.: 30 para R$ 30,00). No modo valor livre, surprise=true (sem item_ids) gera o Pix de 'algo à altura do valor' — o sistema escolhe os conteúdos. SOMENTE depois que a pessoa aceitou claramente os itens e o valor. O valor tem que ser o preço (ou combo) ou um valor aprovado por calculate_offer. Se já houver Pix pendente dos mesmos itens, reenvia o mesmo (sem nova cobrança).", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, amount_reais: { type: "number" }, surprise: { type: "boolean" }, query: { type: "string", description: "no surpresa: o tipo de conteúdo que a pessoa quer" } }, required: ["amount_reais"] } },
   { name: "resend_pix", description: "Reenvia o Pix copia e cola do pedido pendente.", parameters: { type: "object", properties: {} } },
   { name: "check_payment", description: "Consulta o pagamento no sistema financeiro. Use quando a pessoa disser que pagou ou mandar comprovante. Só o resultado desta ferramenta confirma pagamento.", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
   { name: "get_order_status", description: "Situação de um pedido (pagamento e entregas).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
@@ -152,6 +162,92 @@ async function cheaperPackFor(t: Turn, ids: string[], total: number) {
   const files = await packFiles(t.lead.workspace_id, packs.map((p) => stripId(p.id)));
   const p = packs.find((pk) => ids.every((id) => (files.get(stripId(pk.id)) || []).some((f) => "c:" + f.id === id)));
   return p ? { ...pub(p), saves: brl(total - p.price_cents) } : undefined;
+}
+
+// ============================================================ VALOR LIVRE (o cliente diz quanto paga; nunca perder a venda)
+const up5 = (c: number) => Math.ceil(c / 500) * 500;
+async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules: Rules) {
+  const ws = t.lead.workspace_id;
+  const base = list.reduce((a, i) => a + i.price_cents, 0), floor = rules.freeMin * list.length;
+  const names = list.map((i) => i.name), key = keyOf(ids);
+  let offered = args.offered_reais == null ? null : Math.round(Number(args.offered_reais) * 100);
+  if (offered != null && !customerNumbers(t).has(offered)) offered = null; // a IA não inventa a proposta do cliente
+  t.s.free = t.s.free || { raised: {}, suggested: {} };
+  const save = async (value: number, status: "PRESENTED" | "NEGOTIATING" | "ACCEPTED", situation: string, decision: string) => {
+    t.s.lastOffer = { items: ids, amount: value, accepted: status === "ACCEPTED" };
+    if (t.dry) return null;
+    const of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, list, base, value, status, rules, { customer: offered, type: list.length > 1 ? "BUNDLE" : undefined });
+    await event(ws, t.lead.id, of.id, situation, decision, offered, value, { itens: names, modo: "valor_livre" });
+    await setStage(ws, t.lead.id, status === "ACCEPTED" ? "OFFER_ACCEPTED" : status === "NEGOTIATING" ? "NEGOTIATING" : "OFFER_PRESENTED", situation.toLowerCase(), of.id);
+    if (status !== "ACCEPTED") await scheduleRecovery(ws, t.lead.id, t.bot.id, of.id, rules); else await cancelJobs(ws, "retomada", "leadId", t.lead.id);
+    return of;
+  };
+  if (offered == null) {
+    await save(base, "PRESENTED", "OFERTA_APRESENTADA", "ask_value");
+    return { ok: true, mode: "valor_livre", items: names, ask_customer_value: true, starts_at: brl(floor),
+      hint: "não diga preço fixo: pergunte quanto a pessoa pagaria (ex.: 'quanto vc pagaria por algo assim?'). Só se ela insistir, diga 'a partir de " + brl(floor) + "'." };
+  }
+  if (offered < floor) {
+    const of = await save(floor, "NEGOTIATING", "CONTRAPROPOSTA", "counter_min");
+    return { ok: true, offer_id: of?.id, accept: false, items: names, counter: brl(floor), counter_reais: floor / 100,
+      hint: list.length > 1 ? `o mínimo é ${brl(rules.freeMin)} por item: ofereça ${brl(floor)} ou menos itens` : `o mínimo é ${brl(floor)}; proponha isso com leveza` };
+  }
+  const suggested = t.s.free.suggested[key], raised = t.s.free.raised[key];
+  // já houve uma tentativa de subir (ou a pessoa topou o combo sugerido): aceita o valor dela — não perde a venda
+  if ((suggested && offered >= suggested) || raised != null) {
+    const of = await save(offered, "ACCEPTED", "ACEITACAO", raised != null && offered < raised ? "accept_customer_value" : "accept");
+    return { ok: true, offer_id: of?.id, accept: true, items: names, amount: brl(offered), amount_reais: offered / 100, next: "se a pessoa confirmar, gere o Pix com esse valor (item_ids destes itens)" };
+  }
+  // primeira proposta: tenta subir UMA vez (ou um combo maior)
+  const raise = raiseFor(offered);
+  t.s.free.raised[key] = raise;
+  const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
+  const extras = (await catalogOf(t)).filter((c) => (c.kind === "PHOTO" || c.kind === "VIDEO") && c.id.startsWith("c:") && !ids.includes(c.id) && !owned.has(c.id))
+    .sort((a, b) => b.price_cents - a.price_cents).slice(0, 2);
+  let bundle: any;
+  if (extras.length) {
+    const items = [...list, ...extras];
+    const price = Math.max(up5(items.reduce((a, i) => a + i.price_cents, 0) * 0.65), raise + 1000, rules.freeMin * items.length);
+    t.s.free.suggested[keyOf(items.map((i) => i.id))] = price;
+    bundle = { item_ids: items.map((i) => i.id), includes: `${items.filter((i) => i.kind === "PHOTO").length} foto(s) + ${items.filter((i) => i.kind === "VIDEO").length} vídeo(s)`, price: brl(price), price_reais: price / 100 };
+  }
+  const of = await save(raise, "NEGOTIATING", "CONTRAPROPOSTA", "raise");
+  return { ok: true, offer_id: of?.id, accept: false, situation: "SUBIR_TICKET", items: names, customer_said: brl(offered), try: brl(raise), try_reais: raise / 100,
+    bigger_combo: bundle, fallback: brl(offered),
+    hint: "tente subir UMA vez, de leve (o valor 'try' ou o 'bigger_combo'). Se a pessoa não topar, aceite o valor dela: chame calculate_offer de novo com o valor dela e gere o Pix. Nunca perca a venda." };
+}
+async function freeSurprisePix(t: Turn, args: any) {
+  const ws = t.lead.workspace_id, rules = rulesOf(t.ai), said = customerNumbers(t);
+  let amount = Math.round(Number(args.amount_reais) * 100);
+  if (!said.has(amount) && said.has(Number(args.amount_reais))) amount = Number(args.amount_reais); // veio em centavos
+  if (!Number.isFinite(amount) || amount < rules.freeMin) return { ok: false, error: "abaixo_do_minimo", hint: `o mínimo é ${brl(rules.freeMin)}` };
+  const approved = said.has(amount) || (t.s.lastOffer?.surprise && t.s.lastOffer.amount === amount);
+  if (!approved) return { ok: false, error: "valor_nao_aprovado", hint: "use o valor que a pessoa disse" };
+  if (t.dry) { t.s.dryCharge = { items: ["surpresa"], amount: amount / 100 }; return { ok: true, simulated: true, amount: brl(amount) }; }
+  // já existe Pix surpresa pendente desse valor → reenvia (sem nova cobrança)
+  const { data: pend } = await sb.from("offers").select("order_id").eq("workspace_id", ws).eq("lead_id", t.lead.id).eq("offer_type", "SURPRISE").eq("offer_status", "ACCEPTED")
+    .eq("offered_value", amount).not("order_id", "is", null).order("created_at", { ascending: false }).limit(1);
+  if (pend?.[0]) {
+    const { data: o } = await sb.from("orders").select("id,status,pix_code").eq("workspace_id", ws).eq("id", pend[0].order_id).maybeSingle();
+    if (o?.status === "pendente") { t.queue.push({ text: `Pix copia e cola 👇\n\n${o.pix_code}` }); return { ok: true, existing_order: true, order_id: o.id, amount: brl(amount), pix_sent_after_your_message: true }; }
+  }
+  const mem = await retrieveMemory(ws, t.lead.id);
+  const sel = await surpriseSelection(ws, t.lead.id, await catalogOf(t), amount, [args.query, mem.preferences, mem.interests].filter(Boolean).join(" "));
+  if (!sel.items.length) return { ok: false, error: "sem_conteudo_disponivel", hint: "a pessoa já tem tudo; não cobre" };
+  const ids = sel.items.map((i) => i.id);
+  const of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, sel.items, sel.base_total, amount, "ACCEPTED", rules, { type: "SURPRISE", customer: amount });
+  await event(ws, t.lead.id, of.id, "ACEITACAO", "surprise", amount, amount, { itens: sel.items.map((i) => i.name), base: sel.base_total, modo: "valor_livre" });
+  await setStage(ws, t.lead.id, "OFFER_ACCEPTED", "aceitou valor surpresa", of.id);
+  await cancelJobs(ws, "lembrete", "leadId", t.lead.id);
+  await cancelJobs(ws, "retomada", "leadId", t.lead.id);
+  t.s.pending = { custom: { items: ids, amount, description: "Conteúdo exclusivo", resolved: sel.items.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: Math.min(i.price_cents, amount) })) }, bumps: [], idx: 99, via: "chat" };
+  const pr = await createPix(t.bot, t.lead, t.agent, t.products, t.s, { queue: t.queue });
+  if (pr.error) return { ok: false, error: pr.error, hint: "diga que vai verificar e já volta" };
+  await sb.from("offers").update({ order_id: pr.orderId }).eq("id", of.id);
+  await schedulePayReminder(ws, t.lead.id, t.bot.id, pr.orderId!, rules);
+  t.s.lastOffer = { items: ids, amount, accepted: true, surprise: true };
+  return { ok: true, order_id: pr.orderId, amount: brl(amount), contents: sel.items.length, pix_sent_after_your_message: true,
+    hint: "NÃO diga quais conteúdos são: diga que vai mandar algo à altura do valor assim que o pagamento cair. Pagamento ainda NÃO confirmado." };
 }
 
 async function resolveItems(t: Turn, raw: any): Promise<{ list: Item[]; ids: string[] } | { ok: false; error: string; valid_ids?: string[] }> {
@@ -202,6 +298,8 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const inBudget = budget && sel.budget_insufficient ? await budgetAlternatives(t, budget) : [];
       if (inBudget.length) return { ok: true, customer_budget: brl(budget), nothing_at_list_price: true, option_for_budget: inBudget[0],
         hint: `a pessoa tem ${brl(budget)}: apresente esta opção por ${inBudget[0].price_for_budget} e espere a decisão (não pergunte se quer ver algo mais barato)` };
+      if (rulesOf(t.ai).free) return { ok: true, mode: "valor_livre", options: sel.options.map((o: any) => ({ ...fmt(o), price: undefined, was: undefined })),
+        hint: "valor livre: não informe preço; pergunte quanto a pessoa pagaria (a partir de " + brl(rulesOf(t.ai).freeMin) + " por item)" };
       return { ok: true, options: [...sel.options.map(fmt), ...legacy], alternatives: sel.alternatives.map(fmt), budget_insufficient: sel.budget_insufficient || undefined,
         no_match_for_query: sel.matched_query === false || undefined, already_purchased: sel.already_purchased.length ? sel.already_purchased : undefined,
         hint: sel.budget_insufficient ? "nada cabe no orçamento: ofereça a alternativa mais barata" : sel.matched_query === false ? "não há conteúdo com esses termos: diga isso e mostre o que existe" : undefined };
@@ -243,6 +341,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
       if (list.some((i) => owned.has(i.id))) return { ok: false, error: "ja_adquirido", items: list.filter((i) => owned.has(i.id)).map((i) => i.name), hint: "a pessoa já comprou isso; ofereça reenviar o arquivo (get_order_status / send_pack) em vez de vender de novo" };
       const rules = rulesOf(t.ai);
+      if (rules.free) return await freeOffer(t, list, ids, args, rules);
       const bundle = list.length > 1 ? calculateBundlePrice(list, rules) : null;
       const listPrice = bundle ? bundle.price : list.reduce((a, i) => a + i.price_cents, 0);
       const floor = list.reduce((a, i) => a + i.min_cents, 0);
@@ -390,6 +489,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
     }
     case "generate_pix": {
       const g = needAge(t); if (g) return g;
+      if (rulesOf(t.ai).free && (args.surprise || !Array.isArray(args.item_ids) || !args.item_ids.length)) return await freeSurprisePix(t, args);
       const r = await resolveItems(t, args.item_ids);
       if ("error" in r) return { ok: false, error: r.error };
       const { list, ids } = r;
@@ -416,16 +516,19 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       // a IA às vezes manda centavos no campo de reais (ex.: 3000 para R$ 30): se bater exatamente com um valor válido em centavos, corrige
       let amt = amount;
       if (amt > listPrice && Number.isInteger(Number(args.amount_reais)) && Number(args.amount_reais) <= listPrice && Number(args.amount_reais) >= list.reduce((a, i) => a + i.min_cents, 0)) amt = Number(args.amount_reais);
-      const v = validateOffer(list, amt, listPrice);
-      if (!v.valid) return { ok: false, error: v.reason, hint: "use calculate_offer com a proposta da pessoa" };
-      if (amt > listPrice) return { ok: false, error: "acima_do_preco", hint: `o preço é ${brl(listPrice)}` };
-      // a oferta precisa existir e ter esse valor (preço cheio é aceito direto)
+      const free = rules.free;
+      if (free) { const said = customerNumbers(t); amt = !said.has(amount) && said.has(Number(args.amount_reais)) ? Number(args.amount_reais) : amount; } // sem teto; corrige centavos
+      const v = validateOffer(list, amt, free ? Number.MAX_SAFE_INTEGER : listPrice);
+      if (!v.valid) return { ok: false, error: v.reason, hint: free ? `o mínimo é ${brl(rules.freeMin)} por item` : "use calculate_offer com a proposta da pessoa" };
+      if (!free && amt > listPrice) return { ok: false, error: "acima_do_preco", hint: `o preço é ${brl(listPrice)}` };
+      // a oferta precisa existir e ter esse valor (preço cheio é aceito direto; no valor livre, o valor que o cliente disse também)
       let of = t.dry ? null : await openOffer(ws, t.lead.id, ids);
       const approvedBySession = t.s.lastOffer && keyOf(t.s.lastOffer.items) === keyOf(ids) && t.s.lastOffer.amount === amt;
-      if (amt !== listPrice && !(of && of.offered_value === amt) && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: "valide o valor com calculate_offer antes" };
+      const saidByCustomer = free && customerNumbers(t).has(amt);
+      if (amt !== listPrice && !(of && of.offered_value === amt) && !saidByCustomer && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: free ? "use um valor que a pessoa disse ou que você propôs pelo calculate_offer" : "valide o valor com calculate_offer antes" };
       if (t.dry) { t.s.dryCharge = { items: ids, amount: amt / 100 }; return { ok: true, simulated: true, order_id: "teste", amount: brl(amt) }; }
       if (!of) of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, list, listPrice, amt, "ACCEPTED", rules, { type: bundle ? "BUNDLE" : undefined });
-      else if (of.offer_status !== "ACCEPTED") await sb.from("offers").update({ offer_status: "ACCEPTED", offered_value: amt }).eq("id", of.id);
+      else if (of.offer_status !== "ACCEPTED" || of.offered_value !== amt) await sb.from("offers").update({ offer_status: "ACCEPTED", offered_value: amt }).eq("id", of.id);
       await event(ws, t.lead.id, of.id, "ACEITACAO", "order", null, amt, { itens: list.map((i) => i.name) });
       await setStage(ws, t.lead.id, "OFFER_ACCEPTED", "aceitou a oferta", of.id);
       await cancelJobs(ws, "lembrete", "leadId", t.lead.id);
@@ -557,6 +660,13 @@ ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precis
 - Depois de compra confirmada e conversa amistosa, pode usar get_upsell e sugerir UMA opção, de leve, uma vez.
 - Pediu para não receber mensagens → set_contact_preference stop_messages=true.
 - Quem volta depois de um tempo (returning_after_hours): retome com naturalidade a oferta em aberto, se houver, sem cobrar.
+${rulesOf(ai).free ? `
+# VALOR LIVRE (estas regras valem acima das de preço) — objetivo: nunca perder a venda e aumentar o ticket
+- Não fale preço fixo. Quando a pessoa se interessar, pergunte quanto ela pagaria (ex.: "quanto vc pagaria por algo assim?"). Se insistir, diga "a partir de ${brl(rulesOf(ai).freeMin)}".
+- Quando ela disser um valor (mínimo ${brl(rulesOf(ai).freeMin)} por item), use calculate_offer com esse valor. O sistema devolve UMA tentativa de subir ou um combo maior (ex.: "se eu te mandar 1 foto + 2 vídeos, fecha os 50?"). Tente subir de leve, uma vez só. Se ela não topar, aceite o valor dela.
+- "Me manda X que te mando algo à altura" / a pessoa topa um valor sem escolher item: generate_pix com surprise=true e amount_reais=X. Não diga quais conteúdos vão: diga que vai algo à altura (quanto mais ela manda, mais e melhor o conteúdo).
+- Pediu um item específico: ela leva esse item pelo valor combinado.
+- Não pressione: uma tentativa de subir por proposta.` : ""}
 - Salve fatos úteis que a pessoa contar (nome, preferências, interesses) com save_customer_memory. Nunca dados sensíveis.
 ${lines(ai.rules)}
 ${ai.limits ? `\n# LIMITES (nunca faça)\n${lines(ai.limits)}` : ""}
@@ -621,7 +731,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   const dry = !!opts.dry;
   const { agent, products } = await getAgent(lead.workspace_id, bot.agent_id || "");
   const sec = await secrets(lead.workspace_id);
-  const ai = agent?.ai || {};
+  const ai = { ...(agent?.ai || {}), ...(testAiOverride.get(lead.id) || {}) };
   if (!sec.openai_key) {
     if (dry) return { error: "Configure a chave da OpenAI em Integrações." };
     await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);

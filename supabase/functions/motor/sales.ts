@@ -6,7 +6,7 @@ import { sb, cancelJobs, schedule } from "./engine.ts";
 import { ownedContent, packFiles, stripId } from "./catalog.ts";
 
 export type SaleItem = { id: string; kind: string; name: string; description?: string | null; price_cents: number; min_cents: number; files?: number };
-export type Rules = { bundlePct: number; offerHours: number; recovery: boolean; recoveryHours: number; recoveryText: string; payReminderHours: number };
+export type Rules = { bundlePct: number; offerHours: number; recovery: boolean; recoveryHours: number; recoveryText: string; payReminderHours: number; free: boolean; freeMin: number };
 export function rulesOf(ai: any): Rules {
   const n = (v: any, d: number, lo: number, hi: number) => { const x = Number(v); return Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d; };
   return {
@@ -16,6 +16,8 @@ export function rulesOf(ai: any): Rules {
     recoveryHours: n(ai?.recoveryHours, 20, 1, 72),
     recoveryText: String(ai?.recoveryText || "").trim(),
     payReminderHours: n(ai?.payReminderHours, 2, 1, 23),
+    free: ai?.priceMode === "livre",                         // valor livre: o cliente diz quanto paga (a partir do mínimo por item)
+    freeMin: Math.round(n(ai?.freeMin, 10, 1, 1000) * 100),  // mínimo por item no valor livre (padrão R$ 10)
   };
 }
 
@@ -222,4 +224,26 @@ export async function expireOffers(count: (k: string) => void) {
     if (!still && ["OFFER_PRESENTED", "NEGOTIATING", "OFFER_ACCEPTED"].includes(cv?.sales_stage)) await setStage(o.workspace_id, o.lead_id, "LOST", "oferta expirou", o.id);
     count("oferta_expirada");
   }
+}
+
+// ============================================================ VALOR LIVRE
+const up5 = (c: number) => Math.ceil(c / 500) * 500;
+/** Uma tentativa de subir o valor que o cliente disse (+25%, arredondado para cima de 5 em 5, no mínimo +R$ 5). */
+export const raiseFor = (offered: number) => Math.max(up5(offered * 1.25), up5(offered + 500));
+/**
+ * Surpresa à altura do valor: escolhe fotos/vídeos que a pessoa ainda não tem, cujos preços base somados cabem no valor.
+ * Prioriza o que combina com o pedido/preferências e itens de maior valor. Se nada cabe pelo base, leva o item mais barato (o valor já passou do mínimo).
+ */
+export async function surpriseSelection(ws: string, leadId: string, catalog: SaleItem[], amount: number, hint = "") {
+  const owned = await ownedIds(ws, leadId);
+  const words = (x: string) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/[^a-z0-9]+/).filter((w) => w.length > 3);
+  const want = new Set(words(hint));
+  const pool = catalog.filter((c) => (c.kind === "PHOTO" || c.kind === "VIDEO") && c.id.startsWith("c:") && !owned.has(c.id))
+    .map((c) => ({ c, match: words(`${c.name} ${c.description || ""}`).filter((w) => want.has(w)).length }))
+    .sort((a, b) => b.match - a.match || b.c.price_cents - a.c.price_cents);
+  const chosen: SaleItem[] = [];
+  let sum = 0;
+  for (const { c } of pool) if (sum + c.price_cents <= amount) { chosen.push(c); sum += c.price_cents; }
+  if (!chosen.length && pool.length) chosen.push([...pool].sort((a, b) => a.c.price_cents - b.c.price_cents)[0].c);
+  return { items: chosen, base_total: chosen.reduce((a, i) => a + i.price_cents, 0) };
 }

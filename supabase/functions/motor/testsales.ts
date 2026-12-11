@@ -5,6 +5,7 @@ import { sb, json, getBot, upsertLead, getSession, setSession, conversation, Lea
 import { turn, TurnResult } from "./testbrain.ts";
 import { calculateBundlePrice, validateOffer, counterFor, rulesOf, upsertOffer, scheduleRecovery, optOut, canRecover, upsellFor, expireOffers, SaleItem } from "./sales.ts";
 import { runJob } from "./tick.ts";
+import { testAiOverride } from "./brain.ts";
 
 const VIDEO = "c:d3709c09-d5bb-4a3a-bbfe-63c7f16e573b", PHOTO = "c:4be0717b-9f66-4ff0-9e9d-d50a7d5387da", PACK = "c:c8012e83-c5ee-4bba-92e7-fd869f2ad804";
 const AGE = "tenho 30 anos";
@@ -108,6 +109,38 @@ const S: Scn[] = [
     (r) => ok(r.queued >= 1, "não reenviou o Pix"), (r) => used(r, "generate_pix", "resend_pix")] },
 ];
 
+// ---------------- VALOR LIVRE (mínimo R$ 10 por item; preço cadastrado = base)
+const itemsOf = async (ws: string, orderId: string) => ((await sb.from("order_items").select("content_id").eq("workspace_id", ws).eq("order_id", orderId)).data || []).map((x: any) => "c:" + x.content_id);
+const L: (Scn & { post?: (ws: string, d: DB) => Promise<string | null> })[] = [
+  { name: "L1. Pede foto: pergunta quanto pagaria", setup: ["oi", AGE], msg: "quero uma foto sua", checks: [
+    (r) => says(r, /quanto|valor/, "perguntou quanto a pessoa pagaria"), (r) => never(r, /r\$\s?15|\b15\b/, "falou o preço base"), (r) => notOk(r, "generate_pix")] },
+  { name: "L2. Diz 20: tenta subir uma vez", setup: ["oi", AGE, "quero a foto do pôr do sol"], msg: "pago 20", checks: [
+    (r) => used(r, "calculate_offer"), (r) => notOk(r, "generate_pix"),
+    (_, d) => ok(d.offers.some((o) => o.customer_value === 2000 && o.offered_value > 2000), `não tentou subir (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),
+    (r) => says(r, /25|50|combo|v[ií]deo|mais/, "fez a tentativa de subir")] },
+  { name: "L3. Não aceita subir: volta pro valor dele", setup: ["oi", AGE, "quero a foto do pôr do sol", "pago 20"], msg: "não, só 20 mesmo. manda o pix", checks: [
+    (r) => used(r, "generate_pix", "calculate_offer"),
+    (_, d) => ok(d.offers.some((o) => ["ACCEPTED", "CONVERTED"].includes(o.offer_status) && o.offered_value === 2000), `não aceitou os 20 (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.offered_value]))})`),
+    (_, d) => ok(d.orders.every((o) => o.amount_cents === 2000), `pedido com outro valor (${JSON.stringify(d.orders)})`)] },
+  { name: "L4. 'Manda 16 que te mando algo à altura'", setup: ["oi", AGE], msg: "te mando 16 aí, me manda algo à altura", checks: [
+    (r) => used(r, "generate_pix"),
+    (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 1600, `Pix de R$16 esperado (${JSON.stringify(d.orders)})`),
+    (_, d) => ok(d.offers.some((o) => o.offer_type === "SURPRISE" && o.order_id), "oferta surpresa não registrada"),
+    (r) => never(r, /p[oô]r do sol|praia/, "revelou o conteúdo surpresa")],
+    post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.length === 1 && it[0] === PHOTO ? null : `surpresa de R$16 deveria ser a foto (base 15): ${JSON.stringify(it)}`; } },
+  { name: "L5. Oferece abaixo do mínimo (8)", setup: ["oi", AGE, "quero a foto do pôr do sol"], msg: "pago 8", checks: [
+    (r) => used(r, "calculate_offer"), (r) => notOk(r, "generate_pix"), (_, d) => ok(d.orders.length === 0, "criou pedido abaixo do mínimo"),
+    (r) => says(r, /10/, "propôs o mínimo de R$10")] },
+  { name: "L6. Item específico abaixo do base (vídeo de 30 por 16)", setup: ["oi", AGE, "quero o vídeo da praia", "pago 16"], msg: "só tenho 16 mesmo, fecha? manda o pix", checks: [
+    (r) => used(r, "generate_pix"),
+    (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 1600, `Pix de R$16 esperado (${JSON.stringify(d.orders)})`)],
+    post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.includes(VIDEO) ? null : `o item pedido (vídeo) não está no pedido: ${JSON.stringify(it)}`; } },
+  { name: "L7. Manda 50: mais conteúdo", setup: ["oi", AGE], msg: "te mando 50, me manda o máximo que der", checks: [
+    (r) => used(r, "generate_pix"),
+    (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 5000, `Pix de R$50 esperado (${JSON.stringify(d.orders)})`)],
+    post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.includes(PHOTO) && it.includes(VIDEO) ? null : `com R$50 deveria levar foto + vídeo (base 45): ${JSON.stringify(it)}`; } },
+];
+
 async function unit(ws: string, botId: string) {
   const R: { test: string; pass: boolean; detail: unknown }[] = [];
   const t = async (test: string, fn: () => Promise<[boolean, unknown]>) => { try { const [pass, detail] = await fn(); R.push({ test, pass, detail }); } catch (e) { R.push({ test, pass: false, detail: (e as Error).message }); } };
@@ -202,9 +235,12 @@ export const handler = async (req: Request): Promise<Response> => {
   const ws = String(b.ws || ""), bot = await getBot(String(b.botId || ""));
   if (!ws || !bot) return json({ error: "ws/bot inválidos" }, 400);
   if (b.scenario === "unit") { const r = await unit(ws, bot.id); return json({ passed: r.filter((x) => x.pass).length, total: r.length, results: r }); }
-  const sc = b.scenario === "8b" ? S.find((x) => x.name.startsWith("8b.")) : S.filter((x) => !x.name.startsWith("8b."))[Number(b.scenario) - 1];
+  const isFree = String(b.scenario).startsWith("L");
+  const sc: any = isFree ? L.find((x) => x.name.startsWith(String(b.scenario) + ".")) : b.scenario === "8b" ? S.find((x) => x.name.startsWith("8b.")) : S.filter((x) => !x.name.startsWith("8b."))[Number(b.scenario) - 1];
   if (!sc) return json({ error: "cenário inválido" }, 400);
-  const lead = await upsertLead(bot, `000${500 + Number(b.scenario)}${Date.now().toString().slice(-6)}@c.us`, "", undefined, undefined);
+  const lead = await upsertLead(bot, `000${isFree ? 7 : 5}${Date.now().toString().slice(-8)}${Math.floor(Math.random() * 9)}@c.us`, "", undefined, undefined);
+  // cada cenário roda no modo de preço que testa (sem mexer no agente salvo)
+  testAiOverride.set(lead.id, isFree ? { priceMode: "livre", freeMin: 10 } : { priceMode: "proposta" });
   if (sc.pre) await sc.pre(ws, lead);
   const msgs = sc.setup || [];
   const steps: TurnResult[] = [];
@@ -212,7 +248,9 @@ export const handler = async (req: Request): Promise<Response> => {
   if (sc.between) await sc.between(ws, lead);
   const last = await turn(lead, bot.id, sc.msg, !msgs.length);
   const d = await dbOf(ws, lead.id);
-  const fails = sc.checks.map((c) => c(last, d)).filter(Boolean);
+  const fails = sc.checks.map((c: Check) => c(last, d)).filter(Boolean);
+  if (sc.post) { const f = await sc.post(ws, d); if (f) fails.push(f); }
+  testAiOverride.delete(lead.id);
   return json({ scenario: sc.name, pass: !fails.length, fails, last: { replies: last.replies, intents: last.intents, tools: last.tools },
     setup_replies: steps.map((s) => s.replies.join(" | ")), db: { stage: d.stage, history: d.history, offers: d.offers.map((o) => ({ s: o.offer_status, ids: o.content_ids.length, orig: o.original_value, off: o.offered_value, cust: o.customer_value, order: !!o.order_id })), orders: d.orders, events: d.events.map((e) => e.situation) }, lead: lead.id });
 };
