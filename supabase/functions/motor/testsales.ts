@@ -63,7 +63,14 @@ const S: Scn[] = [
     (r) => used(r, "build_bundle", "calculate_offer"),
     (_, d) => ok(d.offers.some((o) => o.content_ids.length === 2 && o.content_ids.includes(PHOTO) && o.content_ids.includes(VIDEO) && o.offered_value <= 4500 && o.offered_value >= 3000), `combinação não registrada (${JSON.stringify(d.offers.map((o) => [o.content_ids, o.offered_value]))})`),
     (r) => says(r, /r\$|\d{2}/, "informou o valor")] },
+  // A IA pode gerar o Pix direto OU confirmar o preço antes (o cliente ainda não sabia o valor) — os dois são corretos;
+  // o que não pode: cobrar valor diferente de R$ 40, criar mais de um pedido ou não registrar a oferta do pack.
   { name: "8. Quer o pack", setup: ["oi", AGE], msg: "quero o pack verão completo, manda o pix", checks: [
+    (r) => used(r, "generate_pix", "calculate_offer", "search_packs", "get_pack_details"),
+    (_, d) => ok(d.offers.some((o) => o.content_ids.includes(PACK) && o.offered_value === 4000), `oferta do pack (R$40) não registrada (${JSON.stringify(d.offers.map((o) => [o.content_ids, o.offered_value]))})`),
+    (_, d) => ok(d.orders.length <= 1 && d.orders.every((o) => o.amount_cents === 4000), `pedido errado (${JSON.stringify(d.orders)})`),
+    (r, d) => ok(d.orders.length === 1 || /40/.test(r.replies.join(" ")), "nem gerou o Pix nem informou o preço")] },
+  { name: "8b. Quer o pack e confirma", setup: ["oi", AGE, "quero o pack verão completo"], msg: "pode gerar o pix dos 40", checks: [
     (r) => used(r, "generate_pix"),
     (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 4000, `pedido do pack esperado R$40 (${JSON.stringify(d.orders)})`),
     (_, d) => ok(d.offers.some((o) => o.content_ids.includes(PACK) && o.order_id), "oferta do pack sem pedido")] },
@@ -195,7 +202,7 @@ export const handler = async (req: Request): Promise<Response> => {
   const ws = String(b.ws || ""), bot = await getBot(String(b.botId || ""));
   if (!ws || !bot) return json({ error: "ws/bot inválidos" }, 400);
   if (b.scenario === "unit") { const r = await unit(ws, bot.id); return json({ passed: r.filter((x) => x.pass).length, total: r.length, results: r }); }
-  const sc = S[Number(b.scenario) - 1];
+  const sc = b.scenario === "8b" ? S.find((x) => x.name.startsWith("8b.")) : S.filter((x) => !x.name.startsWith("8b."))[Number(b.scenario) - 1];
   if (!sc) return json({ error: "cenário inválido" }, 400);
   const lead = await upsertLead(bot, `000${500 + Number(b.scenario)}${Date.now().toString().slice(-6)}@c.us`, "", undefined, undefined);
   if (sc.pre) await sc.pre(ws, lead);

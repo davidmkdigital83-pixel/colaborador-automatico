@@ -22,7 +22,7 @@ type Item = { id: string; kind: string; name: string; description?: string | nul
 type ToolLog = { tool: string; ok: boolean; ms: number; error?: string };
 export type Turn = {
   bot: Bot; lead: Lead; agent: any; products: any[]; ai: any; s: any; sec: any; dry: boolean;
-  queue: Out[]; tools: ToolLog[]; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number;
+  queue: Out[]; tools: ToolLog[]; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string;
 };
 
 // ============================================================ CONTEXT ENGINE + MEMORY ENGINE
@@ -247,9 +247,14 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const listPrice = bundle ? bundle.price : list.reduce((a, i) => a + i.price_cents, 0);
       const floor = list.reduce((a, i) => a + i.min_cents, 0);
       const names = list.map((i) => i.name);
-      const offered = args.offered_reais == null ? null : Math.round(Number(args.offered_reais) * 100);
-      const budgetOnly = !!args.budget_limit;
-      const wantsDiscount = !!args.discount_request && offered == null;
+      // o valor do cliente precisa ter sido dito pelo cliente (a IA não inventa proposta)
+      let offered = args.offered_reais == null ? null : Math.round(Number(args.offered_reais) * 100);
+      const saidNumbers = (t.userText || "").match(/\d+(?:[.,]\d{1,2})?/g)?.map((x) => Math.round(Number(x.replace(",", ".")) * 100)) || [];
+      let invented = false;
+      if (offered != null && !saidNumbers.includes(offered)) { invented = true; offered = null; }
+      // "orçamento" só quando o cliente disse que só tem aquele valor (detectado no texto pelo servidor)
+      const budgetOnly = offered != null && !!t.budget && t.budget === offered;
+      const wantsDiscount = offered == null && (!!args.discount_request || invented || /desconto|descontinho|abaixa|baixa (o|um pouco)|mais barato|faz (um )?pre[cç]o|consegue menos|melhora (o|esse) (pre[cç]o|valor)/i.test(t.userText || ""));
       const rejectedBefore = t.dry ? [] : await recentlyRejected(ws, t.lead.id, ids);
       const save = async (offeredValue: number, status: "PRESENTED" | "NEGOTIATING" | "ACCEPTED", situation: string, decision: string) => {
         t.s.lastOffer = { items: ids, amount: offeredValue, accepted: status === "ACCEPTED" };
@@ -653,6 +658,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   // orçamento dito no texto ("só tenho 12", "tenho 20 reais", "meu orçamento é 15")
   const bm = text.toLowerCase().match(/(?:s[oó]|apenas|somente)\s+(?:tenho|tenho uns|posso pagar|consigo pagar|posso dar)\s*(?:r\$\s*)?(\d{1,4})|(?:tenho|posso pagar|consigo pagar)\s+(?:s[oó]\s+)?(?:r\$\s*)?(\d{1,4})\s*(?:reais|real|conto|pila)|or[cç]amento\s+(?:[eé]\s+)?(?:de\s+)?(?:r\$\s*)?(\d{1,4})/);
   if (bm) t.budget = Number(bm[1] || bm[2] || bm[3]) * 100;
+  t.userText = text;
   // opt-out dito no texto também é respeitado pelo servidor
   if (!dry && /(n[aã]o (me )?(mand[ae]|envi[ae]) mais( mensage)?|para(r)? de me mandar|pare de (me )?mandar|n[aã]o quero (mais )?receber|me tira (da|dessa) lista)/i.test(text)) await optOut(lead.workspace_id, lead.id);
   const channel = bot.platform === "telegram" ? "Telegram" : "WhatsApp";
