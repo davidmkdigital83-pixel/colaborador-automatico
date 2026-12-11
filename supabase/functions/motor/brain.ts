@@ -2,6 +2,9 @@
 // Fluxo por mensagem: cliente → contexto → memória → (modelo decide intenção, estado e ação) → ferramentas reais
 // (validadas no servidor) → resposta final escrita JÁ com o resultado das ferramentas → envio → registro → memória.
 // A IA nunca confirma algo que uma ferramenta não confirmou: o resultado das ferramentas chega antes da resposta.
+import { beforeTool, checkReply, factsOf, allowedValues, Blocked } from "./guard.ts";
+import { remember, recall } from "./memory.ts";
+import { writeTrace, newTrace, TraceData } from "./trace.ts";
 import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
 import { agentLog, getMemory, saveMemory } from "./content.ts";
 import { dispatchOrder, resolveFiles, retryDelivery, summary as deliverySummary } from "./delivery.ts";
@@ -23,11 +26,14 @@ type Item = { id: string; kind: string; name: string; description?: string | nul
 type ToolLog = { tool: string; ok: boolean; ms: number; error?: string };
 export type Turn = {
   bot: Bot; lead: Lead; agent: any; products: any[]; ai: any; s: any; sec: any; dry: boolean;
-  queue: Out[]; tools: ToolLog[]; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string; raisedThisTurn?: boolean;
+  queue: Out[]; tools: ToolLog[]; results?: { tool: string; res: any }[]; blocked?: Blocked[]; trace?: string; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string; raisedThisTurn?: boolean;
 };
 
 /** Só para as rotas de teste: força opções do agente para um contato de teste (ex.: modo de preço). */
 export const testAiOverride = new Map<string, Record<string, unknown>>();
+/** Só para os testes da Fase 8: simula falha de API externa / banco numa ferramenta, ou do modelo, para um contato de teste. */
+export const testToolFaults = new Map<string, Set<string>>();
+export const testOpenAIFail = new Set<string>();
 /** Números que o cliente disse (mensagem atual + últimas mensagens dele), em centavos. */
 function customerNumbers(t: Turn) {
   const texts = [t.userText || "", ...(t.s.hist || []).filter((h: any) => h.role === "user").slice(-4).map((h: any) => h.content)];
@@ -65,13 +71,14 @@ export const summarizeConversation = (ws: string, leadId: string, summary: strin
 /** get_context — representação estruturada do contexto (curto prazo, longo prazo, compras, preferências, estado, pagamento). */
 export async function getContext(t: Turn) {
   const ws = t.lead.workspace_id;
-  const [mem, purchases, pending, cat, commercial] = await Promise.all([
-    retrieveMemory(ws, t.lead.id),
+  const [memMeta, purchases, pending, cat, commercial] = await Promise.all([
+    recall(ws, t.lead.id),
     getPurchaseHistory(ws, t.lead.id),
     sb.rpc("get_pending_orders", { p_ws: ws, p_customer: t.lead.id }).then((r) => (r.data || []).slice(0, 1)),
     catalogOf(t),
     t.dry ? Promise.resolve(null) : commercialMemory(ws, t.lead.id),
   ]);
+  const mem = memMeta.values;
   const { summary, ...longTerm } = { summary: mem.last_interaction_summary, ...mem };
   delete (longTerm as any).last_interaction_summary;
   const prefs = Object.fromEntries(Object.entries(mem).filter(([k]) => ["communication_style", "preferences", "interests"].includes(k)));
@@ -83,6 +90,9 @@ export async function getContext(t: Turn) {
     long_term_memory: longTerm,
     preference_memory: prefs,
     conversation_summary: summary || null,
+    memory_notes: memMeta.stale.length || memMeta.changed.length ? {
+      possibly_outdated: memMeta.stale.length ? memMeta.stale : undefined, // confirme com naturalidade antes de usar
+      changed_recently: memMeta.changed.length ? memMeta.changed : undefined } : undefined,
     purchase_memory: purchases.map((p: any) => ({ order_id: p.order_id, title: p.title, paid: brl(p.agreed_amount), state: p.order_state })),
     discussed_items: t.s.discussed || [],
     last_offer: t.s.lastOffer ? { items: t.s.lastOffer.items, amount: brl(t.s.lastOffer.amount), accepted: !!t.s.lastOffer.accepted } : null,
@@ -710,10 +720,12 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
     case "get_customer_memory": return { ok: true, memory: await retrieveMemory(ws, t.lead.id) };
     case "save_customer_memory": {
       if (t.dry) return { ok: true, simulated: true };
-      const n = await updateMemory(ws, t.lead.id, args.data || {});
-      const nome = String(args.data?.nome || "").trim();
+      const mr = await remember(ws, t.lead.id, args.data || {}, { source: "ia", evidence: t.userText });
+      const n = mr.saved.length;
+      const nome = mr.saved.includes("nome") ? String(args.data?.nome || args.data?.name || "").trim() : "";
+      if (mr.rejected.length) (t.blocked ||= []).push({ stage: "tool", rule: "memoria_recusada", tool: "save_customer_memory", detail: mr.rejected });
       if (nome && (!t.lead.name || /^\d+$/.test(t.lead.name) || t.lead.name === "Cliente")) await sb.from("leads").update({ name: nome.slice(0, 60) }).eq("workspace_id", ws).eq("id", t.lead.id);
-      return { ok: true, saved: n };
+      return { ok: true, saved: n, unchanged: mr.unchanged.length || undefined, not_saved: mr.rejected.length ? mr.rejected : undefined };
     }
     case "request_human_support": {
       if (!t.dry) await sb.from("conversations").update({ handler: "humano", attention: true }).eq("workspace_id", ws).eq("lead_id", t.lead.id);
@@ -723,13 +735,18 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
   return { ok: false, error: "ferramenta_desconhecida" };
 }
 
+const KNOWN_TOOLS = new Set(TOOL_SPECS.map((x) => x.name));
 async function routeTool(t: Turn, name: string, rawArgs: string) {
   const t0 = Date.now();
   let args: any = {};
   try { args = JSON.parse(rawArgs || "{}"); } catch { t.tools.push({ tool: name, ok: false, ms: 0, error: "parametros_invalidos" }); return { ok: false, error: "parametros_invalidos" }; }
+  const denied = await beforeTool(t as any, name, args, KNOWN_TOOLS);
+  if (denied) { t.tools.push({ tool: name, ok: false, ms: 0, error: denied.error }); (t.results ||= []).push({ tool: name, res: denied }); return denied; }
   try {
+    if (testToolFaults.get(t.lead.id)?.has(name)) throw new Error("falha simulada de banco/API");
     const res = await Promise.race([runTool(t, name, args), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 20_000))]) as any;
     t.tools.push({ tool: name, ok: !!res?.ok, ms: Date.now() - t0, error: res?.ok ? undefined : res?.error });
+    (t.results ||= []).push({ tool: name, res });
     return res;
   } catch (e) {
     t.tools.push({ tool: name, ok: false, ms: Date.now() - t0, error: (e as Error).message });
@@ -852,13 +869,19 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   const { agent, products } = await getAgent(lead.workspace_id, bot.agent_id || "");
   const sec = await secrets(lead.workspace_id);
   const ai = { ...(agent?.ai || {}), ...(testAiOverride.get(lead.id) || {}) };
+  // rastreabilidade: um trace_id por interação (mensagem → decisão → ferramentas → resposta → pedido/pagamento/entrega)
+  const trace = newTrace(), started = Date.now(), startedIso = new Date().toISOString();
+  const channelName = bot.platform === "telegram" ? "telegram" : bot.instance === "ext" ? "whatsapp_extensao" : "whatsapp_evolution";
+  const finish = (extra: Partial<TraceData>) => dry ? Promise.resolve() :
+    writeTrace({ trace, ws: lead.workspace_id, leadId: lead.id, botId: bot.id, channel: channelName, started, startedIso, ...extra });
   if (!sec.openai_key) {
     if (dry) return { error: "Configure a chave da OpenAI em Integrações." };
     await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-    return send(bot, lead, { text: "Recebi sua mensagem! Já já te respondo 🙂" });
+    await send(bot, lead, { text: "Recebi sua mensagem! Já já te respondo 🙂" });
+    return finish({ outcome: "sem_chave_ia", replies: 1 });
   }
   const s = dry ? { hist: (opts.history || []).slice(0, -1) } as any : await getSession(lead);
-  const t: Turn = { bot, lead, agent, products, ai, s, sec, dry, queue: [], tools: [] };
+  const t: Turn = { bot, lead, agent, products, ai, s, sec, dry, queue: [], tools: [], results: [], blocked: [], trace };
 
   // economia: quem enrola depois do Pix ou só conversa sem comprar recebe uma despedida e a IA para (o pagamento reabre)
   if (!dry) {
@@ -870,8 +893,10 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     if ((maxAfterPix > 0 && s.afterPix > maxAfterPix) || (maxTurns > 0 && s.turns > maxTurns)) {
       await setSession(lead, s);
       await sb.from("conversations").update({ handler: "encerrado", current_stage: "CLOSED" }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-      await agentLog(lead.workspace_id, lead.id, bot.agent_id, "parou_de_responder", true, { motivo: pixPending ? "enrolou apos o pix" : "limite de mensagens", turnos: s.turns });
-      return send(bot, lead, { text: fill((ai.stopText || "").trim() || (pixPending ? "Fico no aguardo do seu pagamento 😉 Assim que cair, te libero na hora." : "Quando decidir, é só me chamar por aqui 😉"), lead) });
+      await agentLog(lead.workspace_id, lead.id, bot.agent_id, "parou_de_responder", true, { motivo: pixPending ? "enrolou apos o pix" : "limite de mensagens", turnos: s.turns, trace_id: trace });
+      const out = await send(bot, lead, { text: fill((ai.stopText || "").trim() || (pixPending ? "Fico no aguardo do seu pagamento 😉 Assim que cair, te libero na hora." : "Quando decidir, é só me chamar por aqui 😉"), lead) });
+      await finish({ outcome: "parou", replies: 1 });
+      return out;
     }
   }
   // idade dita no texto também conta (o servidor não depende só do modelo)
@@ -885,12 +910,13 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   const nm = text.match(/\b(?:me chamo|meu nome (?:é|e)|pode me chamar de|aqui (?:é|e) o|aqui (?:é|e) a)\s+([A-Za-zÀ-ÿ]{2,20})/i);
   if (nm && !dry) {
     const nome = nm[1][0].toUpperCase() + nm[1].slice(1).toLowerCase();
-    await updateMemory(lead.workspace_id, lead.id, { nome });
+    await remember(lead.workspace_id, lead.id, { nome }, { source: "cliente_disse", evidence: text });
     if (!lead.name || /^\d+$/.test(lead.name) || lead.name === "Cliente") { await sb.from("leads").update({ name: nome }).eq("workspace_id", lead.workspace_id).eq("id", lead.id); lead.name = nome; }
   }
   // orçamento dito no texto ("só tenho 12", "tenho 20 reais", "meu orçamento é 15")
   const bm = text.toLowerCase().match(/(?:s[oó]|apenas|somente)\s+(?:tenho|tenho uns|posso pagar|consigo pagar|posso dar)\s*(?:r\$\s*)?(\d{1,4})|(?:tenho|posso pagar|consigo pagar)\s+(?:s[oó]\s+)?(?:r\$\s*)?(\d{1,4})\s*(?:reais|real|conto|pila)|or[cç]amento\s+(?:[eé]\s+)?(?:de\s+)?(?:r\$\s*)?(\d{1,4})/);
   if (bm) t.budget = Number(bm[1] || bm[2] || bm[3]) * 100;
+  if (bm && !dry) await remember(lead.workspace_id, lead.id, { budget_hint: `disse que tem até R$ ${t.budget! / 100}` }, { source: "cliente_disse", evidence: text }); // temporário (expira)
   t.userText = text;
   // opt-out dito no texto também é respeitado pelo servidor
   if (!dry && /(n[aã]o (me )?(mand[ae]|envi[ae]) mais( mensage)?|para(r)? de me mandar|pare de (me )?mandar|n[aã]o quero (mais )?receber|me tira (da|dessa) lista)/i.test(text)) await optOut(lead.workspace_id, lead.id);
@@ -905,7 +931,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
 
   let final: any = null;
   for (let round = 0; round < 5 && !final; round++) {
-    const r = await callOpenAI(sec.openai_key, sec.openai_model, messages, round < 4);
+    const r: any = testOpenAIFail.has(lead.id) ? { ok: false, status: 503, error: "falha simulada" } : await callOpenAI(sec.openai_key, sec.openai_model, messages, round < 4);
     if (!r.ok || !r.msg) { console.error("openai", r.status, r.error); break; }
     if (r.msg.tool_calls?.length) {
       messages.push({ role: "assistant", content: r.msg.content || null, tool_calls: r.msg.tool_calls });
@@ -922,10 +948,11 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   // menor de idade: mensagem fixa, conversa encerrada
   if (t.stop === "minor") {
     if (dry) return { replies: ["Desculpa, aqui é só para maiores de 18 anos. Se cuida! 🙏"], intents: ["CLOSING"], state: "CLOSED", action: "CLOSE_CONVERSATION", tools: t.tools };
-    await agentLog(lead.workspace_id, lead.id, bot.agent_id, "menor_bloqueado", true, { tools: t.tools });
+    await agentLog(lead.workspace_id, lead.id, bot.agent_id, "menor_bloqueado", true, { tools: t.tools, trace_id: trace });
     await logMsg(lead, "sistema", "Contato bloqueado: indicou ser menor de idade.");
     await setSession(lead, s);
-    return send(bot, lead, { text: "Desculpa, aqui é só para maiores de 18 anos. Se cuida! 🙏" });
+    await send(bot, lead, { text: "Desculpa, aqui é só para maiores de 18 anos. Se cuida! 🙏" });
+    return finish({ outcome: "menor_bloqueado", tools: t.tools, results: t.results, replies: 1 });
   }
 
   let replies: string[] = (Array.isArray(final?.replies) ? final.replies : final?.reply ? [final.reply] : []).map((x: any) => String(x || "").trim()).filter(Boolean).slice(0, 2);
@@ -939,15 +966,16 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   const state = (STATES as readonly string[]).includes(final?.state) ? final.state : (s.state || "CONVERSATION");
   const action = (ACTIONS as readonly string[]).includes(final?.action) ? final.action : "CONTINUE_CONVERSATION";
 
-  // validação: a resposta não pode afirmar uma ação que a ferramenta não confirmou
+  // validação central: a resposta não pode afirmar o que nenhuma ferramenta confirmou, nem citar valor não autorizado
   const did = (n: string) => t.tools.some((x) => x.tool === n && x.ok);
-  const claims = replies.join(" ").toLowerCase();
-  const fake = (action === "GENERATE_PAYMENT" && !did("generate_pix") && !did("resend_pix"))
-    || (action === "DELIVER_CONTENT" && !did("send_photo") && !did("send_video") && !did("send_pack") && !did("check_payment"))
-    || (/\b(pagamento (foi )?confirmado|já caiu|recebi seu pagamento|liberei|já te enviei os arquivos)\b/.test(claims) && !did("check_payment") && !did("send_pack") && !did("send_photo") && !did("send_video"));
-  if (fake) {
-    await agentLog(lead.workspace_id, lead.id, bot.agent_id, "resposta_bloqueada", false, { motivo: "afirmava ação não confirmada", action, replies });
-    replies = ["Deixa eu conferir uma coisinha aqui e já te respondo 🙏"];
+  const facts = factsOf(t.results || []);
+  const allowed = allowedValues(t.catalog || [], t.results || [], customerNumbers(t), (s.hist || []).slice(-8).map((h: any) => String(h.content || "")));
+  const chk = checkReply(replies, action, facts, allowed, t.blocked!);
+  const fake = chk.changed && (t.blocked || []).some((x) => x.stage === "reply" && x.rule !== "valor_nao_autorizado");
+  if (chk.changed) {
+    await agentLog(lead.workspace_id, lead.id, bot.agent_id, fake ? "resposta_bloqueada" : "resposta_ajustada", false,
+      { motivo: (t.blocked || []).filter((x) => x.stage === "reply").map((x) => x.rule), action, replies, trace_id: trace });
+    replies = chk.replies;
   }
   if (!replies.length) replies = ["Só um instante que já te respondo 🙏"];
   if (t.raisedThisTurn) {
@@ -957,7 +985,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     if (cleaned.length) replies = cleaned;
   }
 
-  if (dry) return { replies, intents, state, action, tools: t.tools, queued: t.queue.length,
+  if (dry) return { replies, intents, state, action, tools: t.tools, queued: t.queue.length, blocked: t.blocked,
     charge: t.s.dryCharge || null, previews: t.s.sent?.length || 0, handoff: did("request_human_support") };
 
   // Offer Engine: preço de um item mostrado pela busca e citado na resposta = oferta apresentada (registrada)
@@ -976,5 +1004,6 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   if (intents.some((x: string) => ["CONTENT_INTEREST", "PHOTO_REQUEST", "VIDEO_REQUEST", "PACK_REQUEST", "PRICE_INQUIRY"].includes(x))) await setStage(lead.workspace_id, lead.id, "INTERESTED", "demonstrou interesse");
   await sb.from("conversations").update({ current_stage: state }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
   if (final?.summary) await summarizeConversation(lead.workspace_id, lead.id, String(final.summary));
-  await agentLog(lead.workspace_id, lead.id, bot.agent_id, "turno", true, { intents, state, action, tools: t.tools, enviados: t.queue.length });
+  await agentLog(lead.workspace_id, lead.id, bot.agent_id, "turno", true, { intents, state, action, tools: t.tools, enviados: t.queue.length, trace_id: trace, bloqueios: t.blocked?.length ? t.blocked.map((x) => x.rule) : undefined });
+  await finish({ intents, state, action, tools: t.tools, results: t.results, blocked: t.blocked, replies: replies.length, attachments: t.queue.length, outcome: final ? "ok" : "sem_resposta_do_modelo" });
 }

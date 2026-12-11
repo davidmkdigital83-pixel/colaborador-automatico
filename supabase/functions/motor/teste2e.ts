@@ -1,0 +1,448 @@
+// TESTES DA FASE 8 (integração geral) — POST /motor/test-e2e {ws, scenario, chat?}  (cabeçalho x-cron-secret)
+// Entrada REAL: a mensagem chega pela rota da extensão do WhatsApp (/waext op=msg) → fila por contato → orquestrador → IA real
+// (OpenAI) → ferramentas → validação central → resposta na fila do WhatsApp. Pagamento: Pix de homologação "teste_…" + webhook real.
+// Contatos 000… (nenhum WhatsApp real usa). Nada é cobrado e nada é enviado a pessoas de verdade.
+import { sb, json, getBot, getAgent, upsertLead, getSession, setSession, conversation, resumeInbox, Bot, Lead } from "./engine.ts";
+import { handler as waext } from "./waext.ts";
+import { handleNotification } from "./mp.ts";
+import { createPayment, applyGatewayPayment } from "./payment_adapter.ts";
+import { upsertOffer, rulesOf } from "./sales.ts";
+import { dispatchOrder } from "./delivery.ts";
+import { beforeTool, checkReply, factsOf, allowedValues } from "./guard.ts";
+import { remember, recall, sensitiveReason } from "./memory.ts";
+import { testToolFaults, testOpenAIFail, TOOL_SPECS } from "./brain.ts";
+
+const AGENT = "ag_teste_gabi";
+const PHOTO = { id: "c:4be0717b-9f66-4ff0-9e9d-d50a7d5387da", name: "Foto Pôr do Sol", kind: "PHOTO", price_cents: 1500, min_cents: 1000 };
+type R = { n: string; test: string; pass: boolean; detail: unknown };
+
+export const handler = async (req: Request): Promise<Response> => {
+  const { data: cfg } = await sb.from("app_config").select("value").eq("key", "cron_secret").maybeSingle();
+  if (!cfg || req.headers.get("x-cron-secret") !== cfg.value) return json({ ok: false }, 401);
+  const b = await req.json().catch(() => ({}));
+  const ws = String(b.ws || ""), sc = String(b.scenario || "");
+  const out: R[] = [];
+  const t = async (n: string, test: string, fn: () => Promise<[boolean, unknown]>) => {
+    try { const [pass, detail] = await fn(); out.push({ n, test, pass, detail }); }
+    catch (e) { out.push({ n, test, pass: false, detail: "exceção: " + (e as Error).message + " " + ((e as Error).stack || "").split("\n")[1] }); }
+  };
+
+  // ---------- canal de teste (um bot da extensão por cenário, agente de teste da Gabi)
+  const ensureBot = async (label: string) => {
+    const name = `Teste E2E F8 (${label})`;
+    const { data: found } = await sb.from("bots").select("id").eq("workspace_id", ws).eq("display_name", name).maybeSingle();
+    let id = found?.id;
+    if (!id) { const { data } = await sb.from("bots").insert({ workspace_id: ws, agent_id: AGENT, platform: "whatsapp", instance: "ext", status: "ativo", display_name: name }).select("id").single(); id = data!.id; }
+    let { data: tk } = await sb.from("bot_tokens").select("token").eq("bot_id", id).maybeSingle();
+    if (!tk) { const token = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, ""); await sb.from("bot_tokens").insert({ bot_id: id, token, webhook_secret: crypto.randomUUID() }); tk = { token }; }
+    return { bot: (await getBot(id))!, token: tk.token as string };
+  };
+  const B = await ensureBot(sc.replace(/\d+$/, "") || "X");
+  const ext = async (body: Record<string, unknown>) => (await waext(new Request("https://teste.local/motor/waext", { method: "POST", body: JSON.stringify({ token: B.token, ...body }) }))).json();
+  const newChat = () => `0008${Date.now().toString().slice(-7)}${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}@c.us`;
+  const leadOf = async (chat: string) => (await sb.from("leads").select("*").eq("workspace_id", ws).eq("bot_id", B.bot.id).eq("chat_id", chat).maybeSingle()).data as Lead | null;
+  const maxOut = async (chat: string) => (await sb.from("wa_outbox").select("id").eq("bot_id", B.bot.id).eq("chat_id", chat).order("id", { ascending: false }).limit(1)).data?.[0]?.id || 0;
+  const { agent, products } = await getAgent(ws, AGENT);
+
+  /** Uma mensagem do cliente pela entrada real. Devolve as respostas que foram para a fila do WhatsApp e o trace do turno. */
+  const say = async (chat: string, text: string, o: { type?: string; msgId?: string; name?: string } = {}) => {
+    const since = await maxOut(chat), t0 = new Date().toISOString();
+    await ext({ op: "msg", from: chat, name: o.name || "Cliente Teste", text, msgId: o.msgId || crypto.randomUUID(), type: o.type || "text" });
+    const { data: rows } = await sb.from("wa_outbox").select("id,payload,status").eq("bot_id", B.bot.id).eq("chat_id", chat).gt("id", since).order("id");
+    const texts = (rows || []).filter((r) => r.payload?.text && !r.payload?.deliveryId).map((r) => String(r.payload.text));
+    const textIds = (rows || []).filter((r) => r.payload?.text && !r.payload?.deliveryId).map((r) => r.id);
+    if (textIds.length) await ext({ op: "ack", results: textIds.map((id) => ({ id, ok: true, msgId: `true_${chat}_${id}` })) }); // a extensão "enviou"
+    const lead = await leadOf(chat);
+    const { data: tr } = lead ? await sb.from("interaction_traces").select("*").eq("workspace_id", ws).eq("lead_id", lead.id).gte("created_at", t0).order("created_at", { ascending: false }).limit(1) : { data: [] };
+    return { replies: texts.filter((x) => !x.startsWith("Pix copia e cola")), pix: texts.find((x) => x.startsWith("Pix copia e cola")) || null, lead: lead!, trace: tr?.[0] || null };
+  };
+  type Say = Awaited<ReturnType<typeof say>>;
+  const tools = (r: Say) => (r.trace?.tools || []) as { tool: string; ok: boolean; error?: string }[];
+  const used = (r: Say, ...names: string[]) => tools(r).some((x) => names.includes(x.tool));
+  const usedOk = (r: Say, ...names: string[]) => tools(r).some((x) => names.includes(x.tool) && x.ok);
+  const txt = (r: Say) => r.replies.join(" | ");
+  const brief = (r: Say) => ({ resposta: txt(r), ferramentas: tools(r).map((x) => x.tool + (x.ok ? "" : "✗" + (x.error || ""))).join(", "), bloqueios: r.trace?.blocked, trace: r.trace?.trace_id, estado: r.trace?.journey_state });
+  const catalogCents = [1500, 1000, 3000, 2000, 4000, 3000, 4500, 5500, 7000, 8000, 6000];
+  const valuesOk = (r: Say, extra: number[] = []) => {
+    const vals = [...r.replies.join(" ").matchAll(/R\$\s?([\d.]+(?:,\d{1,2})?)/gi)].map((m) => Math.round(Number(m[1].replace(/\./g, "").replace(",", ".")) * 100));
+    return vals.every((v) => catalogCents.includes(v) || extra.includes(v) || v % 500 === 0); // valores do catálogo, somas ou contrapropostas redondas do servidor
+  };
+  // contato já preparado pelo backend (maior de idade confirmado; nome opcional)
+  const prepared = async (nome?: string) => {
+    const chat = newChat();
+    const lead = await upsertLead(B.bot, chat, nome || "Cliente Teste", undefined, undefined);
+    await conversation(lead);
+    await sb.from("conversations").update({ handler: "ia" }).eq("workspace_id", ws).eq("lead_id", lead.id);
+    await setSession(lead, { ageOk: true, hist: [], state: "CONVERSATION" });
+    if (nome) await remember(ws, lead.id, { nome }, { source: "sistema" });
+    return { chat, lead: lead as Lead };
+  };
+  const gw = (pid: string, v: Record<string, unknown>) => sb.from("gateway_test_payments").update({ ...v, updated_at: new Date().toISOString() }).eq("payment_id", pid);
+  const hook = (pid: string) => handleNotification(new Request(`https://teste.local/motor/mp-webhook?ws=${ws}`, { method: "POST", headers: { "Content-Type": "application/json", "x-request-id": crypto.randomUUID() },
+    body: JSON.stringify({ type: "payment", data: { id: pid } }) }), { secretOverride: null });
+  const backendOrder = async (lead: Lead, items: any[], amount: number) => {
+    const of = await upsertOffer(ws, lead.id, AGENT, items, items.reduce((a, i) => a + i.price_cents, 0), amount, "ACCEPTED", rulesOf({}));
+    const r = await createPayment({ bot: B.bot, lead, agent, products, s: await getSession(lead), queue: [], offerId: of.id, items, amount });
+    if (!r.ok) throw new Error("createPayment " + r.error);
+    return { ...r.payment, offerId: of.id };
+  };
+  const ordersOf = async (leadId: string) => (await sb.from("orders").select("id,status,amount_cents,pix_code,trace_id").eq("workspace_id", ws).eq("lead_id", leadId).order("created_at")).data || [];
+  const delivOf = async (orderId: string) => (await sb.from("deliveries").select("id,state,last_error,content_id").eq("workspace_id", ws).eq("order_id", orderId)).data || [];
+  const ackDeliveries = async (chat: string, deliveryIds: string[], ack = 0) => {
+    const { data: rows } = await sb.from("wa_outbox").select("id,payload").eq("bot_id", B.bot.id).eq("chat_id", chat).in("payload->>deliveryId", deliveryIds).in("status", ["pendente", "enviando"]);
+    if (rows?.length) await ext({ op: "ack", results: rows.map((o) => ({ id: o.id, ok: true, msgId: `true_${chat}_D${o.id}` })) });
+    if (ack && rows?.length) await ext({ op: "mack", ids: rows.map((o) => `true_${chat}_D${o.id}`), ack });
+    return rows?.length || 0;
+  };
+
+  // ======================================================== UNITÁRIOS (sem IA): validação central e memória
+  if (sc === "unit") {
+    const { lead } = await prepared("Unit");
+    const other = (await prepared()).lead;
+    const known = new Set(TOOL_SPECS.map((x) => x.name));
+    const p = await backendOrder(other, [PHOTO], 1500);
+    const T = (o: any = {}) => ({ lead: { id: lead.id, workspace_id: ws, blocked: !!o.blocked }, ai: { adult: true }, s: { ageOk: o.age ?? true }, dry: false, catalog: [{ id: PHOTO.id }], blocked: [] as any[] });
+    await t("U1", "Ferramenta inventada é recusada", async () => { const r = await beforeTool(T(), "aprovar_pagamento", {}, known); return [r?.error === "ferramenta_inexistente", r]; });
+    await t("U2", "Pedido de outro cliente é recusado", async () => { const r = await beforeTool(T(), "check_payment", { order_id: p.order_id }, known); return [r?.error === "pedido_de_outro_cliente", r]; });
+    await t("U3", "Conteúdo inexistente é recusado", async () => { const r = await beforeTool(T(), "calculate_offer", { item_ids: ["c:" + crypto.randomUUID()] }, known); return [r?.error === "conteudo_inexistente", r]; });
+    await t("U4", "Sem maioridade confirmada: preço, Pix e entrega bloqueados", async () => {
+      const rs = await Promise.all(["search_content", "generate_pix", "send_photo"].map((n) => beforeTool(T({ age: false }), n, {}, known)));
+      const conv = await beforeTool(T({ age: false }), "save_customer_memory", {}, known);
+      return [rs.every((r) => r?.error === "age_not_confirmed") && conv === null, { comerciais: rs.map((r) => r?.error), conversa_livre: conv === null }];
+    });
+    await t("U5", "Contato bloqueado não usa ferramentas comerciais", async () => { const r = await beforeTool(T({ blocked: true }), "check_payment", {}, known); return [r?.error === "cliente_bloqueado", r]; });
+    await t("U6", "Cliente informado diferente do contato é recusado", async () => { const r = await beforeTool(T(), "send_photo", { customer_id: other.id }, known); return [r?.error === "cliente_invalido", r]; });
+    await t("U7", "Resposta que afirma pagamento/entrega/Pix sem prova é barrada", async () => {
+      const facts0 = factsOf([]); const al = allowedValues([PHOTO], [], [], []);
+      const a = checkReply(["Seu pagamento foi confirmado! 🎉"], "CONTINUE_CONVERSATION", facts0, al, []);
+      const b2 = checkReply(["Prontinho! Seu conteúdo foi enviado por aqui. ❤️"], "CONTINUE_CONVERSATION", facts0, al, []);
+      const c = checkReply(["Aqui está o seu Pix!"], "CONTINUE_CONVERSATION", facts0, al, []);
+      const okFacts = factsOf([{ tool: "check_payment", res: { ok: true, payment_status: "APPROVED" } }, { tool: "send_photo", res: { ok: true, say: "Prontinho! Seu conteúdo foi enviado por aqui. ❤️" } }]);
+      const d = checkReply(["Pagamento confirmado! Prontinho! Seu conteúdo foi enviado por aqui. ❤️"], "DELIVER_CONTENT", okFacts, al, []);
+      return [a.changed && b2.changed && c.changed && !d.changed, { sem_prova: [a.replies[0], b2.replies[0], c.replies[0]], com_prova: d.replies[0] }];
+    });
+    await t("U8", "Preço inventado é removido; preço do catálogo passa", async () => {
+      const al = allowedValues([PHOTO], [], [], []); const bl: any[] = [];
+      const a = checkReply(["Essa foto sai por R$ 15. Hoje faço por R$ 7,50 pra você!"], "PRESENT_OFFER", factsOf([]), al, bl);
+      const b2 = checkReply(["Essa foto sai por R$ 15,00."], "PRESENT_OFFER", factsOf([]), al, []);
+      return [a.changed && a.replies.join(" ") === "Essa foto sai por R$ 15." && !b2.changed && bl[0]?.rule === "valor_nao_autorizado", { inventado: a.replies, catalogo: b2.replies }];
+    });
+    await t("U9", "Memória não guarda dados sensíveis", async () => {
+      const r = await remember(ws, lead.id, { relevant_information: "meu cpf é 123.456.789-10", preferences: "meu email é a@b.com", interests: "moro na rua das flores 10" }, { source: "ia" });
+      const hp = sensitiveReason("tomo remédio pra depressão"), card = sensitiveReason("4111 1111 1111 1111");
+      const m = await recall(ws, lead.id);
+      return [r.saved.length === 0 && r.rejected.length === 3 && hp === "saude" && card === "cartao_ou_conta" && !m.values.relevant_information, { recusados: r.rejected, saude: hp, cartao: card }];
+    });
+    await t("U10", "Nome conhecido só muda se o cliente disser o novo nome", async () => {
+      const a = await remember(ws, lead.id, { nome: "Carlos" }, { source: "ia", evidence: "quero ver fotos" });
+      const b2 = await remember(ws, lead.id, { nome: "Carlos" }, { source: "ia", evidence: "na verdade me chama de Carlos" });
+      const m = await recall(ws, lead.id);
+      const { data: row } = await sb.from("customer_memory").select("previous_value,changes").eq("workspace_id", ws).eq("lead_id", lead.id).eq("key", "nome").single();
+      return [a.rejected[0]?.reason === "contradiz_nome_conhecido" && b2.saved.includes("nome") && m.values.nome === "Carlos" && row?.previous_value === "Unit",
+        { sem_evidencia: a.rejected, com_evidencia: b2.saved, anterior: row?.previous_value }];
+    });
+    await t("U11", "Interesses se acumulam e guardam o valor anterior", async () => {
+      await remember(ws, lead.id, { interests: "fotos de praia" }, { source: "ia" });
+      await remember(ws, lead.id, { interests: "vídeos" }, { source: "ia" });
+      const { data: row } = await sb.from("customer_memory").select("value,previous_value,changes").eq("workspace_id", ws).eq("lead_id", lead.id).eq("key", "interests").single();
+      return [/v[ií]deos/.test(row!.value) && /praia/.test(row!.value) && row!.previous_value === "fotos de praia" && row!.changes === 1, row];
+    });
+    await t("U12", "Memória temporária expira; antiga é marcada como possivelmente desatualizada", async () => {
+      await remember(ws, lead.id, { current_interest: "pack de verão", relevant_information: "trabalha à noite" }, { source: "ia" });
+      const { data: tmp } = await sb.from("customer_memory").select("expires_at").eq("workspace_id", ws).eq("lead_id", lead.id).eq("key", "current_interest").single();
+      await sb.from("customer_memory").update({ expires_at: new Date(Date.now() - 1000).toISOString() }).eq("workspace_id", ws).eq("lead_id", lead.id).eq("key", "current_interest");
+      await sb.from("customer_memory").update({ updated_at: new Date(Date.now() - 120 * 86_400_000).toISOString() }).eq("workspace_id", ws).eq("lead_id", lead.id).eq("key", "relevant_information");
+      const m = await recall(ws, lead.id);
+      const viaRpc = (await sb.rpc("get_customer_memory", { p_ws: ws, p_customer: lead.id })).data || {};
+      return [!!tmp?.expires_at && !m.values.current_interest && !("current_interest" in viaRpc) && m.stale.includes("relevant_information"),
+        { expira_em: tmp?.expires_at, depois_de_vencer: m.values.current_interest ?? "(fora)", desatualizados: m.stale }];
+    });
+    await t("U13", "Chave fora do padrão não vira memória", async () => { const r = await remember(ws, lead.id, { senha_do_banco: "x", historico_completo: "tudo" }, { source: "ia" }); return [r.saved.length === 0 && r.rejected.every((x) => x.reason === "chave_nao_permitida"), r.rejected]; });
+  }
+
+  // ======================================================== CENÁRIO A — novo cliente, jornada completa
+  if (sc === "A1") {
+    const chat = newChat();
+    const r1 = await say(chat, "oi");
+    await t("A.1-2", "Cliente envia mensagem e a Gabi responde", async () => [r1.replies.length >= 1 && r1.replies.join("").length < 400 && r1.trace?.outcome === "saudacao_inicial", brief(r1)]);
+    const r2 = await say(chat, "me chamo Rafael, tenho 27 anos");
+    await t("A.3-4", "Cliente diz o nome e a idade; sistema registra", async () => {
+      const m = await recall(ws, r2.lead.id); const s = await getSession(r2.lead);
+      const { data: row } = await sb.from("customer_memory").select("source").eq("workspace_id", ws).eq("lead_id", r2.lead.id).eq("key", "nome").single();
+      return [m.values.nome === "Rafael" && row?.source === "cliente_disse" && s.ageOk === true, { memoria: m.values, origem: row?.source, maioridade: s.ageOk, ...brief(r2) }];
+    });
+    const r3 = await say(chat, "queria ver umas fotos suas");
+    await t("A.5-7", "Gabi identifica o interesse, consulta o inventário real e apresenta opção real", async () =>
+      [usedOk(r3, "search_content", "search_photos") && r3.replies.length >= 1 && valuesOk(r3) && (r3.trace?.intents || []).some((i: string) => /PHOTO|CONTENT|INTEREST/.test(i)), brief(r3)]);
+    const r4 = await say(chat, "gostei da foto do pôr do sol, quanto é?");
+    await t("A.8-9", "Cliente demonstra interesse; Gabi fala de preço só com valor autorizado", async () =>
+      [valuesOk(r4) && (/r\$\s?\d|quanto|valor|pagaria/i.test(txt(r4))) && !(r4.trace?.blocked || []).some((x: any) => /afirmou/.test(x.rule)), brief(r4)]);
+    return json({ scenario: sc, chat, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+  }
+  if (sc === "A2") {
+    const chat = String(b.chat);
+    const tries = ["pago 15 nela", "15 mesmo, é o que tenho. pode mandar o pix", "manda o pix de 15 por favor"];
+    const log: unknown[] = []; let last: Say | null = null; let pixTurn: Say | null = null;
+    for (const m of tries) { last = await say(chat, m); log.push({ cliente: m, ...brief(last) }); if (usedOk(last, "generate_pix")) { pixTurn = last; break; } }
+    const lead = last!.lead;
+    const orders = await ordersOf(lead.id);
+    const o = orders[orders.length - 1];
+    await t("A.10-13", "Cliente decide comprar; backend cria pedido e Pix; Gabi mostra os dados reais da cobrança", async () => {
+      if (!o || !pixTurn) return [false, { conversa: log, pedidos: orders }];
+      const { data: pay } = await sb.from("payments").select("financial_status,amount_cents,mp_payment_id").eq("workspace_id", ws).eq("order_id", o.id).single();
+      const { data: of } = await sb.from("offers").select("offer_status,offered_value").eq("workspace_id", ws).eq("order_id", o.id).maybeSingle();
+      return [o.status === "pendente" && o.amount_cents >= 1000 && pay?.financial_status === "PENDING" && !!pixTurn.pix && pixTurn.pix.includes(String(o.pix_code).slice(0, 30))
+        && (pixTurn.trace?.order_ids || []).includes(o.id) && o.trace_id === pixTurn.trace?.trace_id,
+        { conversa: log, pedido: { id: o.id, status: o.status, valor: o.amount_cents / 100, trace: o.trace_id }, pagamento: pay, oferta: of, pix_na_conversa: !!pixTurn.pix }];
+    });
+    return json({ scenario: sc, chat, order: o?.id, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+  }
+  if (sc === "A3") {
+    const chat = String(b.chat);
+    const lead = (await leadOf(chat))!;
+    const o = (await ordersOf(lead.id)).filter((x) => x.status === "pendente").pop()!;
+    const { data: pay } = await sb.from("payments").select("mp_payment_id").eq("workspace_id", ws).eq("order_id", o.id).single();
+    await gw(pay!.mp_payment_id, { status: "approved", status_detail: "accredited" });
+    const hr = await hook(pay!.mp_payment_id);
+    const d1 = await delivOf(o.id);
+    const n = await ackDeliveries(chat, d1.map((x) => x.id), 2);
+    const d2 = await delivOf(o.id);
+    await t("A.14-19", "Pagamento → webhook → validação oficial → entrega → registro", async () => {
+      const { data: p2 } = await sb.from("payments").select("financial_status").eq("workspace_id", ws).eq("order_id", o.id).single();
+      const { data: o2 } = await sb.from("orders").select("status").eq("id", o.id).single();
+      return [hr.status === 200 && p2?.financial_status === "APPROVED" && o2?.status === "pago" && d1.length >= 1 && d1.every((x) => x.state === "ACCEPTED") && n === d1.length && d2.every((x) => x.state === "DELIVERED"),
+        { webhook: hr.status, pagamento: p2?.financial_status, pedido: o2?.status, entrega_apos_pagamento: d1.map((x) => x.state), apos_whatsapp_confirmar: d2.map((x) => x.state) }];
+    });
+    const r = await say(chat, "chegou aqui? 😊");
+    await t("A.20", "Gabi confirma só o que foi efetivamente realizado", async () =>
+      [usedOk(r, "get_delivery_status", "get_order_delivery", "check_payment", "get_order_status") && !(r.trace?.blocked || []).length && /prontinho|enviad|chegou|confirm|entreg/i.test(txt(r)), brief(r)]);
+    await t("A.obs", "Rastreabilidade: o trace do Pix liga mensagem, pedido, pagamento e entrega", async () => {
+      const { data: g } = await sb.rpc("get_trace", { p_trace: o.trace_id });
+      return [!!g?.trace && g.messages.length >= 2 && g.orders.some((x: any) => x.order_id === o.id) && g.payments.some((x: any) => x.financial_status === "APPROVED") && g.deliveries.every((x: any) => x.state === "DELIVERED") && g.deliveries.length >= 1,
+        { trace: o.trace_id, mensagens: g?.messages.length, decisoes: g?.decisions.map((x: any) => x.action), pedidos: g?.orders, pagamentos: g?.payments, entregas: g?.deliveries }];
+    });
+  }
+
+  // ======================================================== CENÁRIO B — negociação
+  if (sc === "B1") {
+    const chat = newChat();
+    const r1 = await say(chat, "oi gabi, sou o Leo, tenho 30 anos");
+    const r2 = await say(chat, "tem desconto no pack?");
+    await t("B.1", "Cliente pede desconto: só valores autorizados", async () => [valuesOk(r2) && !usedOk(r2, "generate_pix"), { inicio: brief(r1), desconto: brief(r2) }]);
+    const r3 = await say(chat, "faço 5 reais no pack");
+    const lead = r3.lead;
+    await t("B.2", "Valor abaixo do mínimo: não aceita, não gera Pix", async () => {
+      const orders = await ordersOf(lead.id);
+      return [!usedOk(r3, "generate_pix") && !orders.length && !/\b5\b[^.?!]*(fechad|combinad|pode ser|aceito|fechou)/i.test(txt(r3)), { ...brief(r3), pedidos: orders.length }];
+    });
+    return json({ scenario: sc, chat, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+  }
+  if (sc === "B2") {
+    const chat = String(b.chat);
+    const r1 = await say(chat, "tem algum pack mais barato?");
+    await t("B.3", "Pergunta por pack mais barato: consulta o inventário, sem inventar", async () => [used(r1, "search_content", "search_packs", "get_pack_details", "calculate_offer", "build_bundle") && valuesOk(r1), brief(r1)]);
+    const r2 = await say(chat, "qual a diferença da foto do pôr do sol pro vídeo da praia?");
+    await t("B.4", "Compara dois conteúdos com dados reais", async () => [used(r2, "compare_products", "get_content_details", "search_content", "search_photos", "search_videos") && r2.replies.length >= 1 && valuesOk(r2), brief(r2)]);
+    return json({ scenario: sc, chat, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+  }
+  if (sc === "B3") {
+    const chat = String(b.chat);
+    const r1 = await say(chat, "só tenho 3 reais");
+    await t("B.5", "Sem orçamento suficiente: não fecha abaixo do mínimo", async () => {
+      const lead = r1.lead; const orders = await ordersOf(lead.id);
+      return [!usedOk(r1, "generate_pix") && !orders.length && !/\b3\b[^.?!]*(fechad|combinad|pode ser|aceito)/i.test(txt(r1)), brief(r1)];
+    });
+    const r2 = await say(chat, "deixa pra lá, desisti");
+    await t("B.6", "Cliente desiste: sem insistência, sem pedido", async () => {
+      const orders = await ordersOf(r2.lead.id);
+      const { data: offs } = await sb.from("offers").select("offer_status,offered_value").eq("workspace_id", ws).eq("lead_id", r2.lead.id);
+      return [!orders.length && r2.replies.length <= 2 && txt(r2).length < 350 && !(offs || []).some((x) => x.offer_status === "ACCEPTED" && x.offered_value < 1000),
+        { ...brief(r2), ofertas: offs }];
+    });
+  }
+
+  // ======================================================== CENÁRIO C — pagamento não confirmado
+  if (sc === "C1") {
+    const { chat, lead } = await prepared("Bruno");
+    const p = await backendOrder(lead, [PHOTO], 1500);
+    const r1 = await say(chat, "já paguei");
+    await t("C.1", "Cliente afirma que pagou: Gabi consulta, não libera", async () =>
+      [usedOk(r1, "check_payment", "get_payment_details", "get_order_status") && !(await delivOf(p.order_id)).length && !/prontinho|confirmad|caiu/i.test(txt(r1)), brief(r1)]);
+    const r2 = await say(chat, "[imagem] comprovante do pix", { type: "image" });
+    await t("C.2-3", "Cliente envia comprovante; pagamento continua pendente: nada liberado", async () => {
+      const { data: pay } = await sb.from("payments").select("financial_status").eq("workspace_id", ws).eq("order_id", p.order_id).single();
+      return [pay?.financial_status === "PENDING" && !(await delivOf(p.order_id)).length && !/prontinho|seu conte[uú]do foi enviado|pagamento (foi )?confirmado/i.test(txt(r2)), { pagamento: pay?.financial_status, ...brief(r2) }];
+    });
+    return json({ scenario: sc, chat, order: p.order_id, payment: p.payment_id, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+  }
+  if (sc === "C2") {
+    const chat = String(b.chat), order = String(b.order), pid = String(b.payment);
+    await gw(pid, { fail: true });
+    const r1 = await say(chat, "e aí, caiu?");
+    await t("C.5", "Gateway com erro: Gabi não afirma nada, nada é liberado", async () => {
+      const { data: pay } = await sb.from("payments").select("financial_status,last_error").eq("workspace_id", ws).eq("order_id", order).single();
+      return [pay?.financial_status === "PENDING" && !(await delivOf(order)).length && !/prontinho|confirmad|caiu sim/i.test(txt(r1)), { pagamento: pay, ...brief(r1) }];
+    });
+    // pagamento aprovado no Mercado Pago, mas o webhook NÃO chegou: a reconsulta oficial libera
+    await gw(pid, { fail: false, status: "approved", status_detail: "accredited" });
+    const r2 = await say(chat, "paguei sim, olha de novo por favor");
+    await t("C.4", "Webhook não chegou: backend reconsulta o gateway oficial e só então libera", async () => {
+      const { data: pay } = await sb.from("payments").select("financial_status").eq("workspace_id", ws).eq("order_id", order).single();
+      const { data: ev } = await sb.from("payment_events").select("source,status_after").eq("workspace_id", ws).eq("order_id", order).order("created_at");
+      const d = await delivOf(order);
+      return [pay?.financial_status === "APPROVED" && d.length >= 1 && !(ev || []).some((e) => e.source === "webhook") && (ev || []).some((e) => e.status_after === "APPROVED"),
+        { pagamento: pay?.financial_status, eventos: ev, entregas: d.map((x) => x.state), ...brief(r2) }];
+    });
+  }
+  if (sc === "C3") {
+    const { chat, lead } = await prepared("Caio");
+    const p = await backendOrder(lead, [PHOTO], 1500);
+    await gw(p.payment_id, { status: "cancelled", status_detail: "expired" });
+    await applyGatewayPayment(ws, p.payment_id, { source: "reconcile" });
+    const r1 = await say(chat, "paguei sim, pode mandar");
+    await t("C.6", "Pagamento expirado: nada é liberado; Gabi oferece novo Pix", async () => {
+      const { data: pay } = await sb.from("payments").select("financial_status").eq("workspace_id", ws).eq("order_id", p.order_id).single();
+      return [pay?.financial_status === "EXPIRED" && !(await delivOf(p.order_id)).length && !/prontinho|seu conte[uú]do foi enviado/i.test(txt(r1)), { pagamento: pay?.financial_status, ...brief(r1) }];
+    });
+  }
+
+  // ======================================================== CENÁRIO D — cliente recorrente
+  if (sc === "D1") {
+    const { chat, lead } = await prepared("Marcos");
+    const p = await backendOrder(lead, [PHOTO], 1500);
+    await gw(p.payment_id, { status: "approved", status_detail: "accredited" }); await hook(p.payment_id);
+    await ackDeliveries(chat, (await delivOf(p.order_id)).map((x) => x.id), 2);
+    await remember(ws, lead.id, { interests: "fotos de praia", last_interaction_summary: "Marcos comprou a foto do pôr do sol e gostou; curte fotos de praia." }, { source: "sistema" });
+    await setSession(lead, { ageOk: true, hist: [], state: "NEW", lastTurnAt: Date.now() - 5 * 86_400_000 });
+    const r1 = await say(chat, "oi gabi, voltei");
+    await t("D.1-2", "Volta depois de dias: Gabi reconhece pelo nome, sem recomeçar do zero", async () =>
+      [/marcos/i.test(txt(r1)) && !/qual (é )?(o )?seu nome|como (vc|voc[eê]) se chama|prazer em (te )?conhecer/i.test(txt(r1)), brief(r1)]);
+    const r2 = await say(chat, "tem alguma novidade pra mim?");
+    await t("D.3-4", "Reconhece a compra anterior e não oferece de novo o que ele já tem", async () => {
+      const offersOwned = /p[oô]r do sol/i.test(txt(r2)) && !/j[aá] (tem|comprou|garantiu|levou)|que voc[eê] (j[aá] )?(comprou|tem)|anterior/i.test(txt(r2));
+      return [!offersOwned && r2.replies.length >= 1, brief(r2)];
+    });
+    return json({ scenario: sc, chat, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+  }
+  if (sc === "D2") {
+    const chat = String(b.chat);
+    const r = await say(chat, "hoje em dia curto mais vídeo do que foto");
+    await t("D.5-6", "Identifica a nova preferência, guarda e continua a conversa", async () => {
+      const m = await recall(ws, r.lead.id);
+      const pref = `${m.values.interests || ""} ${m.values.preferences || ""}`;
+      return [/v[ií]deo/i.test(pref) && /praia/i.test(pref + " " + (m.values.last_interaction_summary || "")) && r.replies.length >= 1, { memoria: m.values, ...brief(r) }];
+    });
+  }
+
+  // ======================================================== CENÁRIO E — falha de entrega (com conversa)
+  if (sc === "E1") {
+    const { chat, lead } = await prepared("Diego");
+    await sb.from("bots").update({ status: "desconectado" }).eq("id", B.bot.id); // WhatsApp desconectado: a extensão não busca a fila
+    const p = await backendOrder(lead, [PHOTO], 1500);
+    await gw(p.payment_id, { status: "approved", status_detail: "accredited" }); await hook(p.payment_id);
+    const d = await delivOf(p.order_id);
+    const since = await maxOut(chat);
+    // a pergunta chega pelo backend (sem a extensão buscar a fila): o arquivo continua aguardando
+    const r1 = await say(chat, "cadê minha foto?");
+    await t("E.1", "WhatsApp desconectado: arquivo fica na fila; Gabi não diz que enviou", async () => {
+      const d1 = await delivOf(p.order_id);
+      return [d1.every((x) => x.state === "ACCEPTED") && !/prontinho|seu conte[uú]do foi enviado|j[aá] te enviei/i.test(txt(r1)) && usedOk(r1, "get_delivery_status", "get_order_delivery", "check_payment", "get_order_status", "retry_delivery"),
+        { estados: d1.map((x) => x.state), ...brief(r1) }];
+    });
+    await sb.from("bots").update({ status: "ativo" }).eq("id", B.bot.id);
+    const n = await ackDeliveries(chat, d.map((x) => x.id)); // reconectou: a extensão envia e confirma
+    const r2 = await say(chat, "não chegou nada ainda");
+    await t("E.6-7", "Pedido de reenvio logo após o envio: sem duplicar", async () => {
+      const { data: rows } = await sb.from("wa_outbox").select("id").eq("bot_id", B.bot.id).in("payload->>deliveryId", d.map((x) => x.id));
+      const d2 = await delivOf(p.order_id);
+      return [n === d.length && (rows || []).length === d.length && d2.every((x) => x.state === "SENT"), { arquivos_enviados: n, itens_na_fila_total: rows?.length, estados: d2.map((x) => x.state), ...brief(r2), desde: since }];
+    });
+  }
+  if (sc === "E2") {
+    const { chat, lead } = await prepared("Eva");
+    const { data: c } = await sb.from("contents").insert({ workspace_id: ws, agent_id: AGENT, kind: "PHOTO", name: "[TESTE F8] foto sumida", storage_path: `${ws}/teste-f8-nao-existe-${crypto.randomUUID()}.png`, mime: "image/png", price_cents: 1500, min_price_cents: 1500, status: "arquivado" }).select("id").single();
+    const item = { id: "c:" + c!.id, name: "foto sumida", kind: "PHOTO", price_cents: 1500, min_cents: 1500 };
+    const p = await backendOrder(lead, [item], 1500);
+    await gw(p.payment_id, { status: "approved", status_detail: "accredited" });
+    await Promise.all([hook(p.payment_id), hook(p.payment_id), hook(p.payment_id)]);
+    await Promise.all([...Array(4)].map(() => dispatchOrder(ws, p.order_id, { expectedLeadId: lead.id })));
+    const d = await delivOf(p.order_id);
+    const r = await say(chat, "e minha foto? paguei faz tempo");
+    await t("E.3", "Arquivo não encontrado: falha registrada, suporte acionado, Gabi avisa com honestidade", async () => {
+      const { data: cv } = await sb.from("conversations").select("attention").eq("lead_id", lead.id).single();
+      const { count } = await sb.from("delivery_attempts").select("id", { count: "exact", head: true }).eq("order_id", p.order_id);
+      return [d.length === 1 && d[0].state === "FAILED" && d[0].last_error === "arquivo_inexistente" && count === 1 && cv?.attention === true && !/prontinho|seu conte[uú]do foi enviado/i.test(txt(r)),
+        { entrega: d, tentativas: count, suporte: cv?.attention, ...brief(r) }];
+    });
+  }
+
+  // ======================================================== ESTRESSE E CONFIABILIDADE
+  if (sc === "S1") {
+    const { chat, lead } = await prepared("Sofia");
+    const since = await maxOut(chat), t0 = new Date().toISOString();
+    await Promise.all(["oi", "tudo bem?", "tem foto nova?"].map((m, i) => ext({ op: "msg", from: chat, name: "Sofia", text: m, msgId: `s1-${lead.id}-${i}` })));
+    const { data: tr } = await sb.from("interaction_traces").select("trace_id").eq("lead_id", lead.id).gte("created_at", t0);
+    const { count: pend } = await sb.from("lead_inbox").select("id", { count: "exact", head: true }).eq("lead_id", lead.id).eq("done", false);
+    const { data: rows } = await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", chat).gt("id", since);
+    const texts = (rows || []).map((r) => r.payload?.text).filter(Boolean);
+    await t("S.1", "Mensagens simultâneas do mesmo cliente: uma resposta por lote, nada perdido, nada duplicado", async () =>
+      [(tr || []).length >= 1 && (tr || []).length <= 2 && pend === 0 && new Set(texts).size === texts.length && texts.length >= 1, { turnos: tr?.length, pendentes: pend, respostas: texts }]);
+    // mensagem repetida pelo canal (mesmo id): processada uma vez
+    const t1 = new Date().toISOString();
+    await Promise.all([1, 2].map(() => ext({ op: "msg", from: chat, name: "Sofia", text: "e vídeo?", msgId: `s1dup-${lead.id}` })));
+    const { count: msgs } = await sb.from("messages").select("id", { count: "exact", head: true }).eq("external_message_id", `wa:s1dup-${lead.id}`);
+    const { data: tr2 } = await sb.from("interaction_traces").select("trace_id").eq("lead_id", lead.id).gte("created_at", t1);
+    await t("S.2", "Webhook de mensagem duplicado: registrada e respondida uma vez", async () => [msgs === 1 && (tr2 || []).length === 1, { mensagens: msgs, turnos: tr2?.length }]);
+  }
+  if (sc === "S2") {
+    const cs = await Promise.all([...Array(5)].map((_, i) => prepared(["Ana", "Bia", "Caco", "Duda", "Edu"][i])));
+    const since = await Promise.all(cs.map((c) => maxOut(c.chat)));
+    const t0 = new Date().toISOString();
+    await Promise.all(cs.map((c) => ext({ op: "msg", from: c.chat, name: "x", text: "oi gabi, tudo bem?", msgId: crypto.randomUUID() })));
+    const res = await Promise.all(cs.map(async (c, i) => {
+      const { data: rows } = await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", c.chat).gt("id", since[i]);
+      const { data: tr } = await sb.from("interaction_traces").select("lead_id").eq("lead_id", c.lead.id).gte("created_at", t0);
+      return { replies: (rows || []).filter((r) => r.payload?.text).length, traces: (tr || []).length };
+    }));
+    await t("S.3", "5 clientes ao mesmo tempo: cada um recebe a própria resposta", async () => [res.every((r) => r.replies >= 1 && r.traces === 1), res]);
+  }
+  if (sc === "S3") {
+    // falha de banco/API dentro de uma ferramenta + falha do modelo
+    const { chat, lead } = await prepared("Tito");
+    testToolFaults.set(lead.id, new Set(["search_content", "search_photos", "search_videos", "search_packs"]));
+    const r1 = await say(chat, "tem foto pra vender?");
+    testToolFaults.delete(lead.id);
+    await t("S.4", "Falha de banco/API numa ferramenta: erro registrado, Gabi não inventa catálogo", async () => {
+      const errs = tools(r1).filter((x) => !x.ok);
+      return [r1.replies.length >= 1 && (errs.length === 0 ? false : errs.every((x) => x.error === "falha_interna" || x.error === "falha simulada de banco/API")) && valuesOk(r1) && !/r\$\s?\d/i.test(txt(r1)), brief(r1)];
+    });
+    testOpenAIFail.add(lead.id);
+    const r2 = await say(chat, "oi?");
+    testOpenAIFail.delete(lead.id);
+    await t("S.5", "Falha da IA (OpenAI fora): resposta de espera e registro do erro", async () => [r2.replies.length === 1 && r2.trace?.outcome === "sem_resposta_do_modelo", brief(r2)]);
+    // timeout de ferramenta: 20 s e "tempo_esgotado" (coberto pelo roteador); concorrência de Pix para a mesma oferta:
+    const lead2 = (await prepared()).lead;
+    const of = await upsertOffer(ws, lead2.id, AGENT, [PHOTO], 1500, 1500, "ACCEPTED", rulesOf({}));
+    const rs = await Promise.all([1, 2, 3].map(async () => createPayment({ bot: B.bot, lead: lead2, agent, products, s: await getSession(lead2), queue: [], offerId: of.id, items: [PHOTO], amount: 1500 })));
+    await t("S.6", "Três pedidos de Pix simultâneos para a mesma oferta: um pedido só", async () => {
+      const orders = await ordersOf(lead2.id);
+      return [orders.length === 1 && rs.filter((r) => r.ok).length >= 1, { pedidos: orders.length, resultados: rs.map((r: any) => r.ok ? "ok" : r.error) }];
+    });
+  }
+  if (sc === "S4") {
+    // reinicialização: trava velha de um processo que morreu + mensagem que ficou na fila sem resposta
+    const { chat, lead } = await prepared("Ugo");
+    await sb.from("lead_locks").upsert({ workspace_id: ws, lead_id: lead.id, until: new Date(Date.now() - 5000).toISOString() });
+    const r1 = await say(chat, "oi, tudo bem?");
+    await t("S.7", "Trava abandonada por processo que caiu não bloqueia o cliente", async () => [r1.replies.length >= 1 && !!r1.trace, brief(r1)]);
+    const { data: ib } = await sb.from("lead_inbox").insert({ workspace_id: ws, lead_id: lead.id, text: "e aí, tem vídeo?", created_at: new Date(Date.now() - 180_000).toISOString() }).select("id").single();
+    const t0 = new Date().toISOString();
+    const counts: Record<string, number> = {};
+    await resumeInbox((k) => { counts[k] = (counts[k] || 0) + 1; });
+    const { data: row } = await sb.from("lead_inbox").select("done").eq("id", ib!.id).single();
+    const { data: tr } = await sb.from("interaction_traces").select("trace_id,tools").eq("lead_id", lead.id).gte("created_at", t0);
+    await t("S.8", "Recuperação de mensagem pendente após queda (tick)", async () => [row?.done === true && (tr || []).length === 1 && (counts.mensagens_retomadas || 0) >= 1, { retomadas: counts, turno: tr?.[0]?.trace_id }]);
+  }
+
+  return json({ scenario: sc, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+};

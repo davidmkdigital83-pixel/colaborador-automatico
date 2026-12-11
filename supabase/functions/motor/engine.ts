@@ -2,6 +2,7 @@
 // Colaborador Automático — motor dos bots (núcleo compartilhado)
 // Roda nas Edge Functions do Supabase com a chave de serviço (nunca no navegador)
 // =====================================================================
+import { newTrace, writeTrace } from "./trace.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { searchContent, asPriceItem, inventoryLines, nextPreview, saveOrderItems, prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } from "./content.ts";
 import { validateCharge } from "./pricing.ts";
@@ -253,7 +254,10 @@ export async function onStart(bot: Bot, lead: Lead, firstText = "") {
     const t = firstText.trim();
     const trivial = !t || t.startsWith("/start") || /^(oi+|ol[aá]+|opa|e a[ií]|eai|oie+|bom dia|boa tarde|boa noite|hey|hi|hello)[\s!.,?😊🙂👋]*$/i.test(t);
     if (!trivial) return onAiText(bot, lead, t);
+    const tr = newTrace(), now = Date.now();
     await send(bot, lead, { text: fill(ai.first || "Oi {primeiro_nome}! Como posso te ajudar?", lead) });
+    await writeTrace({ trace: tr, ws: lead.workspace_id, leadId: lead.id, botId: bot.id, channel: bot.platform, started: now, startedIso: new Date(now).toISOString(),
+      intents: ["GREETING"], state: "GREETING", action: "CONTINUE_CONVERSATION", replies: 1, outcome: "saudacao_inicial" });
     return;
   }
   const ab = agent.flow?.abertura || {};
@@ -498,20 +502,38 @@ export async function inbound(bot: Bot, lead: Lead, text: string, extId?: string
   if (logged === "dup") return; // mesma mensagem entregue duas vezes pelo canal: ignora
   if ((lead as any).blocked) return; // contato bloqueado: registra e não responde
   await sb.from("lead_inbox").insert({ workspace_id: lead.workspace_id, lead_id: lead.id, text });
+  return drainInbox(bot, lead, 2500);
+}
+/** Processa as mensagens pendentes do contato (uma resposta para o lote). Usado na chegada e na retomada do tick (Fase 8). */
+export async function drainInbox(bot: Bot, lead: Lead, waitMs = 2500) {
   const pending = async () => (await sb.from("lead_inbox").select("id", { count: "exact", head: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false)).count || 0;
   const started = Date.now();
   while (Date.now() - started < 100_000) {
     const { data: got } = await sb.rpc("try_lead_lock", { p_ws: lead.workspace_id, p_lead: lead.id, p_secs: 120 });
     if (!got) { if (!(await pending())) return; await sleep(1500); continue; } // outro processo está respondendo este contato
     try {
-      await sleep(2500); // espera a pessoa terminar de digitar
-      const { data: msgs } = await sb.from("lead_inbox").select("id,text").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false).order("id");
+      if (waitMs) await sleep(waitMs); // espera a pessoa terminar de digitar
+      // reserva atômica do lote: só quem marcar "done" processa (duas execuções nunca respondem o mesmo lote)
+      const { data: msgs } = await sb.from("lead_inbox").update({ done: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false).select("id,text");
       if (!msgs?.length) return;
-      await sb.from("lead_inbox").update({ done: true }).in("id", msgs.map((m) => m.id));
+      msgs.sort((a, b) => a.id - b.id);
       await onText(bot, lead, msgs.map((m) => m.text).join("\n"), true);
     } catch (e) { console.error("inbound", e); }
     finally { await sb.from("lead_locks").delete().eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id); }
     if (!(await pending())) return;
+  }
+}
+/** Tick: mensagens que ficaram sem resposta (processo caiu no meio) são retomadas. */
+export async function resumeInbox(count: (k: string) => void) {
+  const old = new Date(Date.now() - 90_000).toISOString(), floor = new Date(Date.now() - 6 * 3_600_000).toISOString();
+  const { data } = await sb.from("lead_inbox").select("workspace_id,lead_id").eq("done", false).lt("created_at", old).gt("created_at", floor).order("id").limit(30);
+  const seen = new Set<string>();
+  for (const r of data || []) {
+    if (seen.has(r.lead_id) || seen.size >= 3) continue; seen.add(r.lead_id);
+    const { data: lead } = await sb.from("leads").select("*").eq("workspace_id", r.workspace_id).eq("id", r.lead_id).maybeSingle();
+    const bot = lead?.bot_id ? await getBot(lead.bot_id) : null;
+    if (!lead || !bot || lead.blocked) { await sb.from("lead_inbox").update({ done: true }).eq("workspace_id", r.workspace_id).eq("lead_id", r.lead_id).eq("done", false); continue; }
+    await drainInbox(bot, lead as Lead, 0); count("mensagens_retomadas");
   }
 }
 export async function onText(bot: Bot, lead: Lead, text: string, logged = false) {

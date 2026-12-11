@@ -1,5 +1,6 @@
 // Gabi AI — inventário (FOTO / VÍDEO / PACK), prévias, itens do pedido e entrega automática.
 // Usa o armazenamento privado "conteudo": arquivos só saem por link assinado, gerado depois do pagamento.
+import { recall, remember } from "./memory.ts";
 import { sb, tgCall, evo, logMsg, Bot, Lead } from "./engine.ts";
 import { PriceItem, splitAgreed } from "./pricing.ts";
 
@@ -90,16 +91,16 @@ export async function runDeliveries(ws: string, orderId: string, _bot: Bot, lead
 }
 
 export async function agentLog(ws: string, leadId: string | null, agentId: string | null, action: string, ok: boolean, detail: Record<string, unknown>) {
-  await sb.from("agent_logs").insert({ workspace_id: ws, lead_id: leadId, agent_id: agentId, action, ok, detail });
+  const trace_id = typeof detail?.trace_id === "string" ? detail.trace_id : null; // correlação (Fase 8)
+  await sb.from("agent_logs").insert({ workspace_id: ws, lead_id: leadId, agent_id: agentId, action, ok, detail, trace_id });
 }
 
 // ---------------------------------------------------------------- memória (get_customer_memory / save_customer_memory)
 export async function getMemory(ws: string, leadId: string) {
-  const { data } = await sb.rpc("get_customer_memory", { p_ws: ws, p_customer: leadId });
-  return (data || {}) as Record<string, string>;
+  return (await recall(ws, leadId)).values; // só itens válidos (temporários vencidos ficam de fora)
 }
-export async function saveMemory(ws: string, leadId: string, mem: Record<string, unknown>) {
-  const { data, error } = await sb.rpc("save_customer_memory", { p_ws: ws, p_customer: leadId, p_data: mem || {} });
-  if (error) console.error("memoria", error.message);
-  return Number(data || 0);
+export async function saveMemory(ws: string, leadId: string, mem: Record<string, unknown>, source: "cliente_disse" | "ia" | "sistema" = "sistema", evidence?: string) {
+  const r = await remember(ws, leadId, mem || {}, { source, evidence });
+  if (r.rejected.length) console.log("memoria recusada", JSON.stringify(r.rejected));
+  return r.saved.length;
 }
