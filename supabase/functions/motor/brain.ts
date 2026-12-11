@@ -94,6 +94,8 @@ export async function getContext(t: Turn) {
       possibly_outdated: memMeta.stale.length ? memMeta.stale : undefined, // confirme com naturalidade antes de usar
       changed_recently: memMeta.changed.length ? memMeta.changed : undefined } : undefined,
     purchase_memory: purchases.map((p: any) => ({ order_id: p.order_id, title: p.title, paid: brl(p.agreed_amount), state: p.order_state })),
+    last_paid_order: purchases[0] ? { order_id: purchases[0].order_id, title: purchases[0].title, delivery_state: purchases[0].order_state,
+      hint: "se a pessoa perguntar se chegou/recebeu, consulte get_delivery_status deste pedido" } : undefined,
     discussed_items: t.s.discussed || [],
     last_offer: t.s.lastOffer ? { items: t.s.lastOffer.items, amount: brl(t.s.lastOffer.amount), accepted: !!t.s.lastOffer.accepted } : null,
     pending_order: pending[0] ? { order_id: pending[0].order_id, title: pending[0].title, amount: brl(pending[0].agreed_amount) } : null,
@@ -775,7 +777,7 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 - Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. O QR Code e o copia e cola são enviados pelo sistema logo depois da sua mensagem — não escreva código Pix.
 - "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado (use a frase "say" como base). Nunca diga que o dinheiro chegou sem payment_status APPROVED. Pagamento aprovado não significa entrega concluída.
 - PIX expirado/cancelado e a pessoa ainda quer → renew_pix. Desistiu antes de pagar → register_decision cancel (cancela o PIX).
-- Entregas só de pedidos pagos (send_photo / send_video / send_pack); a entrega é automática após o pagamento. Só diga "enviei" quando o estado for SENT/DELIVERED/READ; em envio → "Estou finalizando o envio pra você. Só um instante."; falha → "Tive um probleminha técnico no envio. Vou verificar isso pra você." Não recebeu → retry_delivery. Prévias só pela get_content_preview.
+- Entregas só de pedidos pagos (send_photo / send_video / send_pack); a entrega é automática após o pagamento. Só diga "enviei" quando o estado for SENT/DELIVERED/READ; em envio → "Estou finalizando o envio pra você. Só um instante."; falha → "Tive um probleminha técnico no envio. Vou verificar isso pra você." Não recebeu → retry_delivery. Pergunta se chegou/recebeu/cadê o conteúdo de algo já comprado → get_delivery_status do pedido em last_paid_order (nunca gere Pix de novo para o que a pessoa já comprou). Prévias só pela get_content_preview.
 - Se uma ferramenta falhar, não finja sucesso e não explique o erro técnico para a pessoa: corrija e tente de novo, ou diga com naturalidade que vai verificar.
 - A liberação do conteúdo é AUTOMÁTICA quando o pagamento cai: não peça para a pessoa avisar nem para mandar comprovante (comprovante não libera nada).
 - Gostos e opiniões pessoais que não estão na sua identidade (time, música, comida…): não invente; responda de leve sem se comprometer e devolva a pergunta.
@@ -804,7 +806,7 @@ ${rulesOf(ai).free ? `
 - "Me manda X que te mando algo à altura" / a pessoa topa um valor sem escolher item: generate_pix com surprise=true e amount_reais=X. Não diga quais conteúdos vão: diga que vai algo à altura (quanto mais ela manda, mais e melhor o conteúdo).
 - Pediu um item específico: ela leva esse item pelo valor combinado.
 - Não pressione: uma tentativa de subir por negociação. Nunca diga que o valor sugerido é "o mínimo" (o mínimo é ${brl(rulesOf(ai).freeMin)}) e nunca anuncie que aceitaria menos.` : ""}
-- Salve fatos úteis que a pessoa contar (nome, preferências, interesses) com save_customer_memory. Nunca dados sensíveis.
+- Salve fatos úteis que a pessoa contar (nome, preferências, interesses) com save_customer_memory — inclusive quando ela disser que mudou de gosto ("agora curto mais X"). Nunca dados sensíveis.
 ${lines(ai.rules)}
 ${ai.limits ? `\n# LIMITES (nunca faça)\n${lines(ai.limits)}` : ""}
 
@@ -913,6 +915,9 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     await remember(lead.workspace_id, lead.id, { nome }, { source: "cliente_disse", evidence: text });
     if (!lead.name || /^\d+$/.test(lead.name) || lead.name === "Cliente") { await sb.from("leads").update({ name: nome }).eq("workspace_id", lead.workspace_id).eq("id", lead.id); lead.name = nome; }
   }
+  // preferência dita no texto ("agora curto mais vídeo", "prefiro fotos de praia") também é guardada pelo servidor
+  const pm = text.match(/\b((?:hoje em dia |agora )?(?:prefiro|curto mais|gosto mais de|curto muito|adoro|amo|curto)\s+[^.,!?\n]{3,60})/i);
+  if (pm && !dry && !/\b(voc[eê]|vc|te|tu)\b/i.test(pm[1])) await remember(lead.workspace_id, lead.id, { preferences: pm[1].trim() }, { source: "cliente_disse", evidence: text });
   // orçamento dito no texto ("só tenho 12", "tenho 20 reais", "meu orçamento é 15")
   const bm = text.toLowerCase().match(/(?:s[oó]|apenas|somente)\s+(?:tenho|tenho uns|posso pagar|consigo pagar|posso dar)\s*(?:r\$\s*)?(\d{1,4})|(?:tenho|posso pagar|consigo pagar)\s+(?:s[oó]\s+)?(?:r\$\s*)?(\d{1,4})\s*(?:reais|real|conto|pila)|or[cç]amento\s+(?:[eé]\s+)?(?:de\s+)?(?:r\$\s*)?(\d{1,4})/);
   if (bm) t.budget = Number(bm[1] || bm[2] || bm[3]) * 100;
