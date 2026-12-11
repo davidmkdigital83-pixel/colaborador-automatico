@@ -530,8 +530,15 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
       await setSession(lead, s);
       return send(bot, lead, { text: "Desculpa, aqui é só para maiores de 18 anos. Se cuida! 🙏" });
     }
+    const said = [...(s.hist || []).filter((h: any) => h.role === "user").map((h: any) => h.content), text].join(" ").toLowerCase();
+    const m = said.match(/\b(?:tenho|t[oô] com|to com|fiz|completei|idade[:\s]*)\s*(\d{1,2})\s*(?:anos)?\b/);
+    if (m && Number(m[1]) >= 18) s.ageOk = true;
     if (out.age_confirmed) s.ageOk = true;
     if (!s.ageOk && (out.send_sample || out.charge || out.create_pix)) await agentLog(lead.workspace_id, lead.id, bot.agent_id, "bloqueio_idade", true, { tentou: { previa: !!out.send_sample, cobranca: !!(out.charge || out.create_pix) } });
+    if (!s.ageOk && (out.send_sample || out.charge || out.create_pix)) {
+      out.send_sample = false; out.charge = null; out.create_pix = null; out.show_products = false;
+      replies.splice(0, replies.length, "Antes de continuar, só confirma pra mim: vc é maior de 18 anos? 🙂");
+    }
     if (!s.ageOk) { out.send_sample = false; out.charge = null; out.create_pix = null; out.show_products = false; }
   }
   const disc = Math.max(0, Math.min(maxDisc, Number(out.discount || 0)));
@@ -593,6 +600,7 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
     await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
     await logMsg(lead, "sistema", `A IA tentou cobrar fora das regras (${JSON.stringify(ch).slice(0, 200)}). Cobrança bloqueada.`);
     await agentLog(lead.workspace_id, lead.id, bot.agent_id, "cobranca_bloqueada", false, { pedido: ch });
+    return send(bot, lead, { text: "Deixa eu conferir uma coisinha aqui e já te respondo 🙏" }); // não confirma o que não aconteceu
   }
   return send(bot, lead, { text: replies[last], buttons: out.show_products ? productButtons(allowed, s.discount || 0) : [] });
 }
