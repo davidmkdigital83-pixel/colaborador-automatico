@@ -230,15 +230,19 @@ function openingButtons(agent: any, products: any[]): Btn[] {
 }
 
 // ---------------------------------------------------------------- fluxo: /start
-export async function onStart(bot: Bot, lead: Lead) {
+export async function onStart(bot: Bot, lead: Lead, firstText = "") {
   const { agent, products } = await getAgent(bot.workspace_id, bot.agent_id);
   if (!agent) return send(bot, lead, { text: "Este bot ainda não está configurado. Volte em breve! 🙂" });
   if (agent.status && agent.status !== "ativo") return send(bot, lead, { text: "No momento não estamos atendendo por aqui. Volte em breve!" });
   await setSession(lead, {});
   if (agent.mode === "ia") {
     const ai = agent.ai || {};
-    await send(bot, lead, { text: fill(ai.first || "Oi {primeiro_nome}! Como posso te ajudar?", lead) });
     await sb.from("conversations").update({ handler: "ia" }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).neq("handler", "humano");
+    // primeira mensagem com conteúdo (ex.: "quero o pack", "tenho 16 anos"): a IA lê e responde a ela, sem saudação fixa
+    const t = firstText.trim();
+    const trivial = !t || t.startsWith("/start") || /^(oi+|ol[aá]+|opa|e a[ií]|eai|oie+|bom dia|boa tarde|boa noite|hey|hi|hello)[\s!.,?😊🙂👋]*$/i.test(t);
+    if (!trivial) return onAiText(bot, lead, t);
+    await send(bot, lead, { text: fill(ai.first || "Oi {primeiro_nome}! Como posso te ajudar?", lead) });
     return;
   }
   const ab = agent.flow?.abertura || {};
@@ -495,6 +499,7 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
   if (ai.adult) ctx.push(s.ageOk ? "Idade: já confirmou que é maior de 18." : "Idade: AINDA NÃO confirmou que é maior de 18 — confirme antes de prévias, preços ou cobrança.");
   const left = Math.max(0, Number(ai.maxSamples ?? 3) - (s.sent?.length || 0));
   const hasSamples = previews.length > 0 || ai.samples?.length > 0;
+  if (previews.length) ctx.push("Prévias grátis cadastradas (o sistema envia a próxima da lista; descreva só pelo nome, sem inventar o tipo): " + previews.filter((p) => !(s.sent || []).includes("c:" + p.id)).map((p) => `${p.name} (${p.kind === "VIDEO" ? "vídeo" : "foto"})`).join(", "));
   ctx.push(hasSamples ? `Prévias: ${s.sent?.length || 0} enviadas, ${left} ainda disponíveis${left ? "" : " (não envie mais prévias)"}.` : "Não há prévias cadastradas.");
   if (pixPending) ctx.push(`Pix já enviado e aguardando pagamento. Mensagens dele depois do Pix: ${s.afterPix} de ${maxAfterPix}. Seja breve e conduza ao pagamento.`);
   const sys = buildSystemPrompt(agent, products, lead, bot.platform === "telegram" ? "Telegram" : "WhatsApp", ctx);

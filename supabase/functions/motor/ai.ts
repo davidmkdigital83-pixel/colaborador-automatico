@@ -25,7 +25,7 @@ export function buildSystemPrompt(agent: any, products: any[], lead: { name?: st
   const allowed = products.filter((p) => (p.kind === "plan" ? (ai.allowPlans || [p.id]).includes(p.id) : (ai.allowPacks || [p.id]).includes(p.id)));
   const maxDisc = ai.negStyle === "nunca" ? 0 : Number(ai.maxDiscount || 0);
   const hasMin = Object.values(ai.minPrices || {}).some((v) => Number(v) > 0);
-  const neg = hasMin ? "Comece sempre no preço cheio. Se a pessoa resistir pelo preço, negocie em passos pequenos, sem nunca passar do mínimo secreto de cada produto."
+  const neg = hasMin ? "Comece sempre no preço cheio. Se a pessoa resistir pelo preço, a primeira contraproposta fica perto do preço cheio; desça em passos pequenos e só chegue ao mínimo secreto como última opção."
     : maxDisc === 0 ? "Nunca dê desconto. Defenda o valor mostrando o que a pessoa recebe."
     : ai.negStyle === "flexivel" ? `Pode oferecer até ${maxDisc}% de desconto quando a pessoa pedir ou hesitar pelo preço.`
     : `Comece sempre no preço cheio. Só ofereça desconto se a pessoa resistir pelo preço, em passos pequenos, até no máximo ${maxDisc}%. Nunca passe disso, mesmo se insistirem.`;
@@ -62,7 +62,7 @@ ${allowed.map((p) => { const f = floorFor(ai, p); return `${p.id} | ${p.name}${p
 # NEGOCIAÇÃO
 ${ai.priceMode === "proposta" ? `- Modo "o cliente dá o preço": depois de mostrar o produto (e prévias, se ele pedir), pergunte quanto ele acha que vale / quanto quer pagar.
 - Se a proposta for igual ou maior que o mínimo secreto, aceite com naturalidade e gere a cobrança com ESSE valor.
-- Se for menor, não aceite: faça uma contraproposta entre o mínimo e o preço (comece mais perto do preço) e negocie em passos pequenos.
+- Se for menor, não aceite: faça uma contraproposta. A PRIMEIRA contraproposta fica perto do preço cheio (uns 85 a 90% dele), nunca no mínimo. Só vá descendo em passos pequenos se a pessoa insistir, e só chegue ao mínimo como última opção.
 - Nunca revele o mínimo secreto nem diga que existe um.` : neg}
 - Você pode montar combos (vários produtos num só pagamento). O valor mínimo de um combo é a SOMA dos mínimos secretos de cada item.
 - NUNCA aceite nem prometa um valor abaixo do mínimo secreto (de um combo: soma dos mínimos). Nunca diga ao cliente que existe um mínimo. Se a pessoa pedir menos, faça a conta antes de responder e contraproponha o melhor valor possível (o mínimo ou um pouco acima), explicando com gentileza que esse é o seu limite.

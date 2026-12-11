@@ -45,7 +45,7 @@ export const handler = async (req: Request): Promise<Response> => {
         if (!known && kw && !text.toLowerCase().includes(kw)) return json({ ok: true, ignored: true, out: [] });
         const ref = (text.match(/trk_[a-z0-9]+/i) || [])[0];
         const lead = await upsertLead(bot, from, String(b.name || "") || from.replace(/@.*/, ""), undefined, ref);
-        if (!known) { await logMsg(lead, "lead", text || "(início)"); await onStart(bot, lead); }
+        if (!known) { await logMsg(lead, "lead", text || "(início)"); await onStart(bot, lead, text); }
         else if (text) await inbound(bot, lead, text);
         await sb.from("bots").update({ last_seen: now, status: "ativo" }).eq("id", bot.id);
         return json({ ok: true, out: await claim(bot) });
