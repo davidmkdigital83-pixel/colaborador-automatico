@@ -205,7 +205,11 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
   t.s.free.raised[key] = raise;
   t.s.free.lastRaise = raise; t.s.free.lastRaiseAt = Date.now();
   const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
-  const extras = (await catalogOf(t)).filter((c) => (c.kind === "PHOTO" || c.kind === "VIDEO") && c.id.startsWith("c:") && !ids.includes(c.id) && !owned.has(c.id))
+  // extras nunca repetem arquivos que já vêm dentro de um pack pedido
+  const reqPacks = list.filter((i) => i.kind === "PACK").map((i) => stripId(i.id));
+  const inside = new Set<string>();
+  if (reqPacks.length) for (const fs of (await packFiles(ws, reqPacks)).values()) for (const f of fs) inside.add("c:" + f.id);
+  const extras = (await catalogOf(t)).filter((c) => (c.kind === "PHOTO" || c.kind === "VIDEO") && c.id.startsWith("c:") && !ids.includes(c.id) && !owned.has(c.id) && !inside.has(c.id))
     .sort((a, b) => b.price_cents - a.price_cents).slice(0, 2);
   let bundle: any;
   if (extras.length) {
@@ -344,7 +348,11 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
       if (list.some((i) => owned.has(i.id))) return { ok: false, error: "ja_adquirido", items: list.filter((i) => owned.has(i.id)).map((i) => i.name), hint: "a pessoa já comprou isso; ofereça reenviar o arquivo (get_order_status / send_pack) em vez de vender de novo" };
       const rules = rulesOf(t.ai);
-      if (rules.free) return await freeOffer(t, list, ids, args, rules);
+      if (rules.free) {
+        const c = t.dry ? null : await cleanCombination(ws, t.lead.id, list);
+        if (c && c.removedInside.length && c.kept.length) return await freeOffer(t, c.kept, c.kept.map((i) => i.id), args, rules);
+        return await freeOffer(t, list, ids, args, rules);
+      }
       const bundle = list.length > 1 ? calculateBundlePrice(list, rules) : null;
       const listPrice = bundle ? bundle.price : list.reduce((a, i) => a + i.price_cents, 0);
       const floor = list.reduce((a, i) => a + i.min_cents, 0);
@@ -495,7 +503,8 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       if (rulesOf(t.ai).free && (args.surprise || !Array.isArray(args.item_ids) || !args.item_ids.length)) return await freeSurprisePix(t, args);
       const r = await resolveItems(t, args.item_ids);
       if ("error" in r) return { ok: false, error: r.error };
-      const { list, ids } = r;
+      let { list, ids } = r;
+      if (rulesOf(t.ai).free && !t.dry) { const c = await cleanCombination(ws, t.lead.id, list); if (c.removedInside.length && c.kept.length) { list = c.kept; ids = list.map((i) => i.id); } }
       const amount = Math.round(Number(args.amount_reais) * 100);
       if (!t.dry) {
         const owned = await ownedIds(ws, t.lead.id);
