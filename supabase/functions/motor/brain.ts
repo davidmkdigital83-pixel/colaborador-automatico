@@ -192,7 +192,9 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
     return { ok: true, offer_id: of?.id, accept: false, items: names, counter: brl(floor), counter_reais: floor / 100,
       hint: list.length > 1 ? `o mínimo é ${brl(rules.freeMin)} por item: ofereça ${brl(floor)} ou menos itens` : `o mínimo é ${brl(floor)}; proponha isso com leveza` };
   }
-  const suggested = t.s.free.suggested[key], raised = t.s.free.raised[key];
+  const suggested = t.s.free.suggested[key];
+  // uma tentativa de subir por negociação (não por item): se já tentou nas últimas 2 h, aceita o valor da pessoa
+  const raised = t.s.free.raised[key] ?? (t.s.free.lastRaiseAt && Date.now() - t.s.free.lastRaiseAt < 2 * 3_600_000 ? t.s.free.lastRaise : undefined);
   // já houve uma tentativa de subir (ou a pessoa topou o combo sugerido): aceita o valor dela — não perde a venda
   if ((suggested && offered >= suggested) || raised != null) {
     const of = await save(offered, "ACCEPTED", "ACEITACAO", raised != null && offered < raised ? "accept_customer_value" : "accept");
@@ -201,6 +203,7 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
   // primeira proposta: tenta subir UMA vez (ou um combo maior)
   const raise = raiseFor(offered);
   t.s.free.raised[key] = raise;
+  t.s.free.lastRaise = raise; t.s.free.lastRaiseAt = Date.now();
   const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
   const extras = (await catalogOf(t)).filter((c) => (c.kind === "PHOTO" || c.kind === "VIDEO") && c.id.startsWith("c:") && !ids.includes(c.id) && !owned.has(c.id))
     .sort((a, b) => b.price_cents - a.price_cents).slice(0, 2);
@@ -214,7 +217,7 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
   const of = await save(raise, "NEGOTIATING", "CONTRAPROPOSTA", "raise");
   return { ok: true, offer_id: of?.id, accept: false, situation: "SUBIR_TICKET", items: names, customer_said: brl(offered), try: brl(raise), try_reais: raise / 100,
     bigger_combo: bundle, fallback: brl(offered),
-    hint: "tente subir UMA vez, de leve (o valor 'try' ou o 'bigger_combo'). Se a pessoa não topar, aceite o valor dela: chame calculate_offer de novo com o valor dela e gere o Pix. Nunca perca a venda." };
+    hint: "sugira subir UMA vez, de leve, como proposta ('faz " + brl(raise) + "?' ou o combo). NUNCA diga que esse valor é o mínimo e NÃO avise que aceitaria menos. Se a pessoa não topar, aceite o valor dela: chame calculate_offer de novo com o valor dela e gere o Pix. Nunca perca a venda." };
 }
 async function freeSurprisePix(t: Turn, args: any) {
   const ws = t.lead.workspace_id, rules = rulesOf(t.ai), said = customerNumbers(t);
@@ -666,7 +669,7 @@ ${rulesOf(ai).free ? `
 - Quando ela disser um valor (mínimo ${brl(rulesOf(ai).freeMin)} por item), use calculate_offer com esse valor. O sistema devolve UMA tentativa de subir ou um combo maior (ex.: "se eu te mandar 1 foto + 2 vídeos, fecha os 50?"). Tente subir de leve, uma vez só. Se ela não topar, aceite o valor dela.
 - "Me manda X que te mando algo à altura" / a pessoa topa um valor sem escolher item: generate_pix com surprise=true e amount_reais=X. Não diga quais conteúdos vão: diga que vai algo à altura (quanto mais ela manda, mais e melhor o conteúdo).
 - Pediu um item específico: ela leva esse item pelo valor combinado.
-- Não pressione: uma tentativa de subir por proposta.` : ""}
+- Não pressione: uma tentativa de subir por negociação. Nunca diga que o valor sugerido é "o mínimo" (o mínimo é ${brl(rulesOf(ai).freeMin)}) e nunca anuncie que aceitaria menos.` : ""}
 - Salve fatos úteis que a pessoa contar (nome, preferências, interesses) com save_customer_memory. Nunca dados sensíveis.
 ${lines(ai.rules)}
 ${ai.limits ? `\n# LIMITES (nunca faça)\n${lines(ai.limits)}` : ""}
