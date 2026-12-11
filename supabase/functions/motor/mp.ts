@@ -15,7 +15,19 @@ export const handler = async (req: Request): Promise<Response> => {
     const p = await r.json();
     const orderId = p.external_reference;
     if (!orderId) return json({ ok: true });
-    if (p.status === "approved") await fulfill(ws, orderId);
+    if (p.status === "approved") {
+      // confere pedido, referência e valor antes de liberar qualquer coisa
+      const { data: o } = await sb.from("orders").select("amount_cents,bump_cents,payment_id,status").eq("workspace_id", ws).eq("id", orderId).maybeSingle();
+      const expected = (o?.amount_cents || 0) + (o?.bump_cents || 0);
+      const paid = Math.round(Number(p.transaction_amount || 0) * 100);
+      if (!o) return json({ ok: true });
+      if (String(o.payment_id) !== String(p.id) || Math.abs(paid - expected) > 1) {
+        console.error("mp-webhook divergente", orderId, p.id, paid, expected);
+        await sb.from("orders").update({ status: "divergente" }).eq("workspace_id", ws).eq("id", orderId).neq("status", "pago");
+        return json({ ok: true });
+      }
+      await fulfill(ws, orderId);
+    }
     else if (["cancelled", "expired", "rejected"].includes(p.status)) await sb.from("orders").update({ status: "expirado" }).eq("workspace_id", ws).eq("id", orderId).eq("status", "pendente");
     else if (p.status === "refunded") await sb.from("orders").update({ status: "reembolsado" }).eq("workspace_id", ws).eq("id", orderId);
     else if (p.status === "charged_back") await sb.from("orders").update({ status: "estorno" }).eq("workspace_id", ws).eq("id", orderId);

@@ -93,7 +93,14 @@ ${lines(ai.rules) ? lines(ai.rules) + "\n" : ""}- Fale só de preços, prazos, b
 - Nunca peça senha, dados de cartão ou documentos. O pagamento é só pelo Pix que o sistema gera.
 - Se a pessoa disser que não tem interesse, agradeça com educação e não insista.
 
-# LIMITES (nunca faça)
+${ai.adult ? `# CONTEÚDO ADULTO (+18)
+- Antes de mandar prévias, falar de preços ou cobrar, confirme de forma leve que a pessoa é maior de 18 anos. Quando ela confirmar, marque "age_confirmed": true.
+- Se a pessoa disser ou der sinais de que é menor de idade, marque "minor": true e encerre com educação.
+- Pode ser carinhosa e charmosa, com insinuação leve, mas nunca escreva descrições sexuais explícitas. Fale do conteúdo de forma sugestiva e discreta.
+- Não marque encontros, chamadas de vídeo, ligações ou "conteúdo personalizado ao vivo", e não prometa exclusividade ou relacionamento.
+- Os arquivos só são entregues pelo sistema depois do pagamento confirmado. Nunca diga que enviou algo que o sistema não enviou.
+
+` : ""}# LIMITES (nunca faça)
 ${lines(ai.limits) ? lines(ai.limits) + "\n" : ""}- Nunca invente depoimentos, números de alunos, resultados ou escassez falsa ("só hoje", "últimas vagas") que não estejam na base.
 - Nunca prometa resultado garantido.
 ${ai.safeNoFree !== false ? "- Nunca entregue conteúdo pago antes do pagamento confirmado.\n" : ""}- Nunca fale de concorrentes, política, religião ou assuntos fora do atendimento.
@@ -112,6 +119,9 @@ Responda SOMENTE em JSON válido:
  "discount": number (0 a ${maxDisc}, o desconto percentual que você está oferecendo agora),
  "send_sample": boolean,
  "handoff": boolean,
+ "memory": {"nome"?: string, "preferencias"?: string, "interesses"?: string, "observacoes"?: string} (só o que a pessoa contou e vale lembrar nas próximas conversas; omita se nada novo),${ai.adult ? `
+ "age_confirmed": boolean,
+ "minor": boolean,` : ""}
  "stage": string (etapa atual: acolher, entender, conectar, oferecer, objecao, fechar, pos_venda)}`;
 }
 

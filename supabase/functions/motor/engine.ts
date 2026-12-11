@@ -365,7 +365,10 @@ export async function fulfill(ws: string, orderId: string) {
   const bot = lead?.bot_id ? await getBot(lead.bot_id) : null;
   const { agent, products } = await getAgent(ws, order.agent_id);
   const fee = await feeFor(ws, agent, order.amount_cents + (order.bump_cents || 0));
-  await sb.from("orders").update({ status: "pago", paid_at: new Date().toISOString(), fee_cents: fee }).eq("workspace_id", ws).eq("id", orderId);
+  // idempotência: só um processo consegue marcar como pago (evita entrega duplicada se o aviso chegar 2 vezes)
+  const { data: claimed } = await sb.from("orders").update({ status: "pago", paid_at: new Date().toISOString(), fee_cents: fee })
+    .eq("workspace_id", ws).eq("id", orderId).neq("status", "pago").select("id").maybeSingle();
+  if (!claimed) return;
   // cancela recuperações pendentes deste lead
   await sb.from("jobs").update({ status: "cancelado" }).eq("workspace_id", ws).eq("kind", "recuperacao").eq("status", "pendente").in("payload->>orderId", [orderId]);
   if (!bot || !lead) return;
@@ -466,6 +469,8 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
   const allowed = products.filter((p) => (p.kind === "plan" ? (ai.allowPlans || [p.id]).includes(p.id) : (ai.allowPacks || [p.id]).includes(p.id)));
   const maxDisc = ai.negStyle === "nunca" ? 0 : Number(ai.maxDiscount || 0);
   const ctx = await leadContext(lead);
+  if (s.mem && Object.keys(s.mem).length) ctx.push("O que você já sabe dele (memória): " + Object.entries(s.mem).map(([k, v]) => `${k}: ${v}`).join("; "));
+  if (ai.adult) ctx.push(s.ageOk ? "Idade: já confirmou que é maior de 18." : "Idade: AINDA NÃO confirmou que é maior de 18 — confirme antes de prévias, preços ou cobrança.");
   const left = Math.max(0, Number(ai.maxSamples ?? 3) - (s.sent?.length || 0));
   ctx.push(ai.samples?.length ? `Prévias: ${s.sent?.length || 0} enviadas, ${left} ainda disponíveis${left ? "" : " (não envie mais prévias)"}.` : "Não há prévias cadastradas.");
   if (pixPending) ctx.push(`Pix já enviado e aguardando pagamento. Mensagens dele depois do Pix: ${s.afterPix} de ${maxAfterPix}. Seja breve e conduza ao pagamento.`);
@@ -477,6 +482,24 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
     return send(bot, lead, { text: "Só um instante que já te respondo 🙏" });
   }
   const out = res.out; const replies = res.replies;
+  // memória individual (persiste entre dias e conversas)
+  if (out.memory && typeof out.memory === "object") {
+    const m = s.mem || {};
+    for (const [k, v] of Object.entries(out.memory)) if (v && String(v).trim()) m[k] = String(v).slice(0, 300);
+    s.mem = m;
+    if (m.nome && (!lead.name || /^\d+$/.test(lead.name) || lead.name === "Cliente")) await sb.from("leads").update({ name: m.nome }).eq("workspace_id", lead.workspace_id).eq("id", lead.id);
+  }
+  if (ai.adult) {
+    if (out.minor) { // menor de idade: encerra e bloqueia
+      await sb.from("leads").update({ blocked: true }).eq("workspace_id", lead.workspace_id).eq("id", lead.id);
+      await sb.from("conversations").update({ handler: "encerrado", attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+      await logMsg(lead, "sistema", "Contato bloqueado: indicou ser menor de idade.");
+      await setSession(lead, s);
+      return send(bot, lead, { text: "Desculpa, aqui é só para maiores de 18 anos. Se cuida! 🙏" });
+    }
+    if (out.age_confirmed) s.ageOk = true;
+    if (!s.ageOk) { out.send_sample = false; out.charge = null; out.create_pix = null; out.show_products = false; }
+  }
   const disc = Math.max(0, Math.min(maxDisc, Number(out.discount || 0)));
   if (disc > (s.discount || 0)) s.discount = disc;
   s.stage = out.stage || s.stage;
