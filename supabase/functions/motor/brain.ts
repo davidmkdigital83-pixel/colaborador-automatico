@@ -574,6 +574,8 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       }
       if (amt !== listPrice && !(of && of.offered_value === amt) && !saidByCustomer && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: free ? "use um valor que a pessoa disse ou que você propôs pelo calculate_offer" : "valide o valor com calculate_offer antes" };
       if (t.dry) { t.s.dryCharge = { items: ids, amount: amt / 100 }; return { ok: true, simulated: true, order_id: "teste", amount: brl(amt) }; }
+      // com bônus, a oferta aceita passa a ter a lista completa (a anterior é substituída)
+      if (bonus.length && of) { await sb.from("offers").update({ offer_status: "SUPERSEDED" }).eq("id", of.id); of = null; }
       if (!of) of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, list, listPrice, amt, "ACCEPTED", rules, { type: bundle ? "BUNDLE" : undefined });
       else if (of.offer_status !== "ACCEPTED" || of.offered_value !== amt) await sb.from("offers").update({ offer_status: "ACCEPTED", offered_value: amt }).eq("id", of.id);
       await event(ws, t.lead.id, of.id, "ACEITACAO", "order", null, amt, { itens: list.map((i) => i.name) });
