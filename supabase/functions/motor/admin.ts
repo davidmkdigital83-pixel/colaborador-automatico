@@ -1,6 +1,6 @@
 // Ações do painel que precisam do servidor (exigem login do cliente)
 import { sb, json, CORS, FN_URL, getBot, tgCall, evo, send, secrets, userWorkspace, getAgent, Lead } from "./engine.ts";
-import { buildSystemPrompt, callModel } from "./ai.ts";
+import { orchestrate } from "./brain.ts";
 import { prepareDeliveries, runDeliveries } from "./content.ts";
 
 export const handler = async (req: Request): Promise<Response> => {
@@ -117,15 +117,15 @@ export const handler = async (req: Request): Promise<Response> => {
       }
       // ---------- Testar o agente de IA com o modelo de verdade (nada é enviado ao cliente)
       case "ai_test": {
-        const sec = await secrets(ws);
-        if (!sec.openai_key) return json({ error: "Configure a chave da OpenAI em Integrações." }, 400);
-        const { agent, products } = await getAgent(ws, String(p.agentId || ""));
-        if (!agent) return json({ error: "Agente ainda não sincronizado. Aguarde alguns segundos e tente de novo." }, 404);
-        const hist = (Array.isArray(p.history) ? p.history : []).slice(-20).map((m: any) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 2000) }));
-        const sys = buildSystemPrompt(agent, products, { name: p.leadName || "Ana Souza", source: "teste" }, p.channel === "telegram" ? "Telegram" : "WhatsApp", ["Esta é uma conversa de teste do dono do agente."]);
-        const r = await callModel(sec.openai_key, sec.openai_model, sys, hist);
-        if (!r.ok) return json({ error: "A OpenAI não respondeu: " + (r.error || r.status) }, 502);
-        return json({ replies: r.replies, show_products: !!r.out.show_products, charge: r.out.charge || null, resend_pix: !!r.out.resend_pix, create_pix: r.out.create_pix || null, discount: Number(r.out.discount || 0), handoff: !!r.out.handoff, stage: r.out.stage || null });
+        // mesmo cérebro do atendimento real, em modo simulação: nada é cobrado, enviado ou gravado
+        const hist = (Array.isArray(p.history) ? p.history : []).slice(-16).map((m: any) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 2000) }));
+        const last = [...hist].reverse().find((m) => m.role === "user");
+        if (!last) return json({ error: "Mande uma mensagem para testar." }, 400);
+        const bot = { id: "teste", workspace_id: ws, agent_id: String(p.agentId || ""), platform: p.channel === "telegram" ? "telegram" : "whatsapp" } as any;
+        const lead = { id: "teste", workspace_id: ws, name: p.leadName || "Cliente", chat_id: "000teste@c.us", bot_id: "teste" } as any;
+        const r: any = await orchestrate(bot, lead, last.content, { dry: true, history: hist });
+        if (r?.error) return json({ error: r.error }, 400);
+        return json({ ...r, stage: r.state, show_products: false });
       }
       // ---------- Redisparar a sequência de lembretes para quem entrou e não comprou
       case "refire_reminders": {

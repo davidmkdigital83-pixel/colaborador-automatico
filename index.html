@@ -927,7 +927,7 @@ async function simAiReal(a){const s=UI.simulate;
     if(r.discount>(s.discount||0))s.discount=r.discount;
     const allowed=[...a.plans.filter(p=>a.ia.allowPlans.includes(p.id)).map(p=>({type:'plan',ref:p.id,label:p.name+' — '+brl(Math.round(p.price*(1-(s.discount||0)/100)))})),...a.packs.filter(p=>a.ia.allowPacks.includes(p.id)).map(p=>({type:'pack',ref:p.id,label:p.name+' — '+brl(Math.round(p.price*(1-(s.discount||0)/100)))}))];
     r.replies.forEach((t,i)=>s.msgs.push({from:'bot',text:t,t:Date.now(),buttons:i===r.replies.length-1&&r.show_products?allowed:undefined}));
-    if(r.stage)s.msgs.push({sys:true,text:'IA real · etapa: '+r.stage+(s.discount?` · desconto ${s.discount}%`:''),t:Date.now()});
+    if(r.stage)s.msgs.push({sys:true,text:'IA real · estado: '+r.stage+(r.intents?.length?' · intenção: '+r.intents.join(', '):'')+(r.tools?.length?' · ferramentas: '+r.tools.map(x=>x.tool+(x.ok?'':' ✗')).join(', '):''),t:Date.now()});
     if(r.handoff)s.msgs.push({sys:true,text:'🙋 A IA chamou a equipe (no atendimento real, a conversa vai para Conversas)',t:Date.now()});
     const ch=r.charge||(r.create_pix?{items:[r.create_pix]}:null);
     if(ch){const all=[...a.plans.filter(p=>a.ia.allowPlans.includes(p.id)),...a.packs.filter(p=>a.ia.allowPacks.includes(p.id))];const list=(ch.items||[]).map(id=>all.find(p=>p.id===id)).filter(Boolean);

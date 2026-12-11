@@ -3,9 +3,9 @@
 // Roda nas Edge Functions do Supabase com a chave de serviço (nunca no navegador)
 // =====================================================================
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
-import { buildSystemPrompt, callModel } from "./ai.ts";
 import { searchContent, asPriceItem, inventoryLines, nextPreview, saveOrderItems, prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } from "./content.ts";
 import { validateCharge } from "./pricing.ts";
+import { orchestrate } from "./brain.ts";
 
 export const SB_URL = Deno.env.get("SUPABASE_URL")!;
 export const FN_URL = `${SB_URL}/functions/v1/motor`;
@@ -298,7 +298,7 @@ export async function onBump(bot: Bot, lead: Lead, yes: boolean, packId?: string
 }
 
 // ---------------------------------------------------------------- Pix (Mercado Pago)
-export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[], s: any, opts: { recovery?: number } = {}) {
+export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[], s: any, opts: { recovery?: number; queue?: Out[] } = {}): Promise<{ orderId?: string; total?: number; error?: string }> {
   const c = s.pending.custom as { items: string[]; amount: number; description?: string; resolved?: { id: string; name: string; kind: string; price_cents: number }[] } | undefined;
   const list = c ? (c.resolved?.length ? c.resolved : c.items.map((id) => products.find((p) => p.id === id)).filter(Boolean)) : [];
   const item = c ? list[0] || null : products.find((x) => x.id === s.pending.productId);
@@ -317,9 +317,10 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
   }
   const sec = await secrets(lead.workspace_id);
   if (!sec.mp_access_token && !/^000\d+@/.test(lead.chat_id)) {
-    await send(bot, lead, { text: "Estamos finalizando a configuração dos pagamentos. Um atendente vai te chamar em instantes 🙏" });
     await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-    return;
+    if (opts.queue) return { error: "pagamentos_nao_configurados" };
+    await send(bot, lead, { text: "Estamos finalizando a configuração dos pagamentos. Um atendente vai te chamar em instantes 🙏" });
+    return { error: "pagamentos_nao_configurados" };
   }
   const orderId = rid("or");
   // Contato de teste (número começa com 000 — nenhum WhatsApp real usa): Pix simulado, sem chamar o Mercado Pago
@@ -342,9 +343,10 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
   const td = pay?.point_of_interaction?.transaction_data;
   if (!r.ok || !td?.qr_code) {
     console.error("mercadopago", r.status, JSON.stringify(pay).slice(0, 400));
-    await send(bot, lead, { text: "Não consegui gerar o Pix agora 😕 Já avisei a equipe, tente de novo em alguns minutos." });
     await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-    return;
+    if (opts.queue) return { error: "mercado_pago_falhou" };
+    await send(bot, lead, { text: "Não consegui gerar o Pix agora 😕 Já avisei a equipe, tente de novo em alguns minutos." });
+    return { error: "mercado_pago_falhou" };
   }
   await sb.from("orders").insert({
     workspace_id: lead.workspace_id, id: orderId, lead_id: lead.id, agent_id: lead.agent_id, kind: c ? (list.length === 1 ? item.kind : "custom") : item.kind,
@@ -361,8 +363,8 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
   await sb.from("payments").insert({ workspace_id: lead.workspace_id, order_id: orderId, mp_payment_id: String(pay.id), amount_cents: total, status: pay.status || "pending",
     status_detail: pay.status_detail || null, transaction_reference: orderId, pix_copy_paste: td.qr_code, expiration_date: pay.date_of_expiration || new Date(Date.now() + 24 * HOUR).toISOString() });
   const resumo = `Seu pedido: **${desc}**\nTotal: **${brl(total)}**${c && listTotal > total ? ` (de ~${brl(listTotal)}~)` : ""}\n\nPague com o Pix abaixo. Assim que o pagamento cair, a confirmação chega aqui ✅`;
-  await send(bot, lead, { photoBase64: td.qr_code_base64, caption: resumo });
-  await send(bot, lead, { text: `Pix copia e cola 👇\n\n${td.qr_code}` });
+  const pixMsgs: Out[] = [{ photoBase64: td.qr_code_base64, caption: resumo }, { text: `Pix copia e cola 👇\n\n${td.qr_code}` }];
+  if (opts.queue) opts.queue.push(...pixMsgs); else for (const m of pixMsgs) await send(bot, lead, m);
   if (!opts.recovery) {
     const rc = agent.flow?.recuperacao;
     if (rc?.enabled !== false && rc?.steps?.length) {
@@ -373,6 +375,7 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
       }
     }
   }
+  return { orderId, total };
 }
 
 // ---------------------------------------------------------------- pagamento aprovado
@@ -471,145 +474,9 @@ export function floorFor(ai: any, p: any) {
   const maxDisc = ai?.negStyle === "nunca" ? 0 : Number(ai?.maxDiscount || 0);
   return Math.ceil(p.price_cents * (1 - maxDisc / 100));
 }
+// Agentes de IA: o cérebro central fica em brain.ts (GABI_ORCHESTRATOR)
 export async function onAiText(bot: Bot, lead: Lead, text: string) {
-  const { agent, products } = await getAgent(bot.workspace_id, bot.agent_id);
-  const sec = await secrets(lead.workspace_id);
-  const ai = agent?.ai || {};
-  if (!sec.openai_key) {
-    await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-    return send(bot, lead, { text: "Recebi sua mensagem! Já já um atendente te responde 🙂", buttons: productButtons(products) });
-  }
-  const s = await getSession(lead);
-  // economia: se a pessoa enrola, a IA para de responder (o pagamento reabre a conversa)
-  const maxTurns = Number(ai.maxTurns ?? 25), maxAfterPix = Number(ai.maxAfterPix ?? 4);
-  s.turns = (s.turns || 0) + 1;
-  let pixPending = false;
-  if (s.lastOrder) { const { data: o } = await sb.from("orders").select("status").eq("workspace_id", lead.workspace_id).eq("id", s.lastOrder).maybeSingle(); pixPending = o?.status === "pendente"; }
-  s.afterPix = pixPending ? (s.afterPix || 0) + 1 : 0;
-  const stop = (maxAfterPix > 0 && s.afterPix > maxAfterPix) || (maxTurns > 0 && s.turns > maxTurns);
-  if (stop) {
-    await setSession(lead, s);
-    const { error: hErr } = await sb.from("conversations").update({ handler: "encerrado" }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-    if (hErr) console.error("encerrar conversa", hErr.message);
-    await agentLog(lead.workspace_id, lead.id, bot.agent_id, "parou_de_responder", true, { motivo: pixPending ? "enrolou apos o pix" : "limite de mensagens", turnos: s.turns, apos_pix: s.afterPix });
-    await logMsg(lead, "sistema", pixPending ? "IA parou de responder: Pix gerado e a pessoa seguiu conversando sem pagar." : "IA parou de responder: limite de mensagens sem compra.");
-    const bye = (ai.stopText || "").trim() || (pixPending ? "Fico no aguardo do seu pagamento 😉 Assim que cair, te libero na hora." : "Quando decidir, é só me chamar por aqui 😉");
-    return send(bot, lead, { text: fill(bye, lead) });
-  }
-  s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-16);
-  const allowed = products.filter((p) => (p.kind === "plan" ? (ai.allowPlans || [p.id]).includes(p.id) : (ai.allowPacks || [p.id]).includes(p.id)));
-  const maxDisc = ai.negStyle === "nunca" ? 0 : Number(ai.maxDiscount || 0);
-  const ctx = await leadContext(lead);
-  const inv = await searchContent(lead.workspace_id, bot.agent_id || null);
-  const previews = await searchContent(lead.workspace_id, bot.agent_id || null, { preview: true });
-  if (inv.length) ctx.push("CONTEÚDOS À VENDA (use estes ids em charge.items; foto/vídeo = 1 arquivo, pack = vários):\n" + inventoryLines(inv, brl).join("\n"));
-  const mem = { ...(s.mem || {}), ...(await getMemory(lead.workspace_id, lead.id)) };
-  if (Object.keys(mem).length) ctx.push("O que você já sabe dele (memória): " + Object.entries(mem).map(([k, v]) => `${k}: ${v}`).join("; "));
-  if (ai.adult) ctx.push(s.ageOk ? "Idade: já confirmou que é maior de 18." : "Idade: AINDA NÃO confirmou que é maior de 18 — confirme antes de prévias, preços ou cobrança.");
-  const left = Math.max(0, Number(ai.maxSamples ?? 3) - (s.sent?.length || 0));
-  const hasSamples = previews.length > 0 || ai.samples?.length > 0;
-  if (previews.length) ctx.push("Prévias grátis cadastradas (o sistema envia a próxima da lista; descreva só pelo nome, sem inventar o tipo): " + previews.filter((p) => !(s.sent || []).includes("c:" + p.id)).map((p) => `${p.name} (${p.kind === "VIDEO" ? "vídeo" : "foto"})`).join(", "));
-  ctx.push(hasSamples ? `Prévias: ${s.sent?.length || 0} enviadas, ${left} ainda disponíveis${left ? "" : " (não envie mais prévias)"}.` : "Não há prévias cadastradas.");
-  if (pixPending) ctx.push(`Pix já enviado e aguardando pagamento. Mensagens dele depois do Pix: ${s.afterPix} de ${maxAfterPix}. Seja breve e conduza ao pagamento.`);
-  const sys = buildSystemPrompt(agent, products, lead, bot.platform === "telegram" ? "Telegram" : "WhatsApp", ctx);
-  const res = await callModel(sec.openai_key, sec.openai_model, sys, s.hist);
-  if (!res.ok) {
-    console.error("openai", res.status, res.error);
-    await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-    return send(bot, lead, { text: "Só um instante que já te respondo 🙏" });
-  }
-  const out = res.out; const replies = res.replies;
-  // memória individual (persiste entre dias e conversas)
-  if (out.memory && typeof out.memory === "object") {
-    const saved = await saveMemory(lead.workspace_id, lead.id, out.memory);
-    const nome = String(out.memory.nome || "").trim();
-    if (nome && (!lead.name || /^\d+$/.test(lead.name) || lead.name === "Cliente")) await sb.from("leads").update({ name: nome.slice(0, 60) }).eq("workspace_id", lead.workspace_id).eq("id", lead.id);
-    if (saved) await agentLog(lead.workspace_id, lead.id, bot.agent_id, "memoria", true, { campos: Object.keys(out.memory) });
-  }
-  if (ai.adult) {
-    if (out.minor) { // menor de idade: encerra e bloqueia
-      await agentLog(lead.workspace_id, lead.id, bot.agent_id, "menor_bloqueado", true, {});
-      await sb.from("leads").update({ blocked: true }).eq("workspace_id", lead.workspace_id).eq("id", lead.id);
-      const { error: hErr } = await sb.from("conversations").update({ handler: "encerrado", attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-      if (hErr) console.error("encerrar conversa", hErr.message);
-      await logMsg(lead, "sistema", "Contato bloqueado: indicou ser menor de idade.");
-      await setSession(lead, s);
-      return send(bot, lead, { text: "Desculpa, aqui é só para maiores de 18 anos. Se cuida! 🙏" });
-    }
-    const said = [...(s.hist || []).filter((h: any) => h.role === "user").map((h: any) => h.content), text].join(" ").toLowerCase();
-    const m = said.match(/\b(?:tenho|t[oô] com|to com|fiz|completei|idade[:\s]*)\s*(\d{1,2})\s*(?:anos)?\b/);
-    if (m && Number(m[1]) >= 18) s.ageOk = true;
-    if (out.age_confirmed) s.ageOk = true;
-    if (!s.ageOk && (out.send_sample || out.charge || out.create_pix)) await agentLog(lead.workspace_id, lead.id, bot.agent_id, "bloqueio_idade", true, { tentou: { previa: !!out.send_sample, cobranca: !!(out.charge || out.create_pix) } });
-    if (!s.ageOk && (out.send_sample || out.charge || out.create_pix)) {
-      out.send_sample = false; out.charge = null; out.create_pix = null; out.show_products = false;
-      replies.splice(0, replies.length, "Antes de continuar, só confirma pra mim: vc é maior de 18 anos? 🙂");
-    }
-    if (!s.ageOk) { out.send_sample = false; out.charge = null; out.create_pix = null; out.show_products = false; }
-  }
-  const disc = Math.max(0, Math.min(maxDisc, Number(out.discount || 0)));
-  if (disc > (s.discount || 0)) s.discount = disc;
-  if (out.stage && out.stage !== s.stage) await sb.from("conversations").update({ current_stage: String(out.stage).slice(0, 40) }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-  s.stage = out.stage || s.stage;
-  s.hist.push({ role: "assistant", content: replies.join("\n") });
-  await setSession(lead, s);
-  const last = replies.length - 1;
-  for (let i = 0; i < last; i++) { await send(bot, lead, { text: replies[i] }); }
-  if (out.handoff && ai.safeHuman !== false) {
-    await sb.from("conversations").update({ handler: "humano", attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-    return send(bot, lead, { text: replies[last] });
-  }
-  if (out.send_sample && previews.length && (s.sent?.length || 0) < Number(ai.maxSamples ?? 3)) {
-    s.sent = s.sent || [];
-    const pv = await nextPreview(lead.workspace_id, bot.agent_id || null, s.sent).catch((e) => { console.error("previa", e); return null; });
-    if (pv) { s.sent.push(pv.key); await setSession(lead, s); await send(bot, lead, { media: [pv.media] }); await agentLog(lead.workspace_id, lead.id, bot.agent_id, "previa", true, { conteudo: pv.key }); }
-  } else if (out.send_sample && ai.samples?.length && (s.sent?.length || 0) < Number(ai.maxSamples ?? 3)) {
-    s.sent = s.sent || [];
-    const next = (ai.samples as string[]).find((id) => !s.sent.includes(id));
-    if (next) { s.sent.push(next); await setSession(lead, s); await send(bot, lead, { media: await mediaUrls(lead.workspace_id, [next]) }); }
-  }
-  // reenviar o Pix que já foi gerado
-  if (out.resend_pix && s.lastOrder) {
-    const { data: o } = await sb.from("orders").select("status,pix_code,amount_cents,bump_cents").eq("workspace_id", lead.workspace_id).eq("id", s.lastOrder).maybeSingle();
-    await send(bot, lead, { text: replies[last] });
-    if (o?.status === "pendente" && o.pix_code) return send(bot, lead, { text: `Pix copia e cola 👇\n\n${o.pix_code}` });
-    return;
-  }
-  // cobrança com o valor combinado na conversa (um produto, combo ou item avulso), sempre dentro dos limites
-  const ch = out.charge || (out.create_pix ? { items: [out.create_pix] } : null);
-  if (ch) {
-    // catálogo permitido: produtos do agente + conteúdos do inventário (ids "c:...")
-    const catalog = [
-      ...allowed.map((p) => ({ id: p.id, name: p.name, kind: p.kind, price_cents: p.price_cents, min_cents: floorFor(ai, p) })),
-      ...inv.map((c) => ({ ...asPriceItem(c), kind: c.kind })),
-    ];
-    const ids = [...new Set((Array.isArray(ch.items) ? ch.items : []).map(String))].filter((id: string) => catalog.some((p) => p.id === id));
-    const list = ids.map((id: string) => catalog.find((p) => p.id === id)!);
-    let amount = Math.round(Number(ch.amount || 0) * 100);
-    let ok = false;
-    if (list.length) {
-      if (!amount) amount = Math.round(list.reduce((t, p) => t + p.price_cents, 0) * (1 - (s.discount || 0) / 100));
-      const v = validateCharge(list, amount); // nunca abaixo da soma dos mínimos nem acima do preço cheio
-      if (v.ok) { await agentLog(lead.workspace_id, lead.id, bot.agent_id, "cobranca_validada", true, { itens: ids, pedido: v.requested, cobrado: v.amount, minimo: v.floor, cheio: v.list, ajustado: v.adjusted }); amount = v.amount; ok = true; }
-    } else if (ai.customCharges && amount && String(ch.description || "").trim()) {
-      const min = Math.round(Number(ai.customMin || 0) * 100), max = Math.round(Number(ai.customMax || 0) * 100);
-      ok = amount >= Math.max(100, min) && (!max || amount <= max);
-    }
-    if (ok) {
-      await send(bot, lead, { text: replies[last] });
-      await cancelJobs(lead.workspace_id, "lembrete", "leadId", lead.id);
-      await sb.from("leads").update({ saw_offer: true }).eq("workspace_id", lead.workspace_id).eq("id", lead.id);
-      const resolved = ids.length ? ids.map((id: string) => { const it = catalog.find((p) => p.id === id)!; return { id: it.id, name: it.name, kind: it.kind, price_cents: it.price_cents }; }) : undefined;
-      s.pending = { custom: { items: ids, amount, description: String(ch.description || "").slice(0, 120) || undefined, resolved }, bumps: [], idx: 99, via: "chat" };
-      await setSession(lead, s);
-      return createPix(bot, lead, agent, products, s);
-    }
-    await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-    await logMsg(lead, "sistema", `A IA tentou cobrar fora das regras (${JSON.stringify(ch).slice(0, 200)}). Cobrança bloqueada.`);
-    await agentLog(lead.workspace_id, lead.id, bot.agent_id, "cobranca_bloqueada", false, { pedido: ch });
-    return send(bot, lead, { text: "Deixa eu conferir uma coisinha aqui e já te respondo 🙏" }); // não confirma o que não aconteceu
-  }
-  return send(bot, lead, { text: replies[last], buttons: out.show_products ? productButtons(allowed, s.discount || 0) : [] });
+  return orchestrate(bot, lead, text);
 }
 
 // ---------------------------------------------------------------- texto livre

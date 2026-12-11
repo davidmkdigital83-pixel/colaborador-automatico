@@ -1,0 +1,435 @@
+// GABI_ORCHESTRATOR — cérebro central dos agentes de IA.
+// Fluxo por mensagem: cliente → contexto → memória → (modelo decide intenção, estado e ação) → ferramentas reais
+// (validadas no servidor) → resposta final escrita JÁ com o resultado das ferramentas → envio → registro → memória.
+// A IA nunca confirma algo que uma ferramenta não confirmou: o resultado das ferramentas chega antes da resposta.
+import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
+import { searchContent, getContentDetails, nextPreview, prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory, Content } from "./content.ts";
+import { validateCharge, paymentMatches } from "./pricing.ts";
+import { identityOf, identityBlock, responseRules } from "./identity.ts";
+
+export const INTENTS = ["GREETING", "INTRODUCTION", "GENERAL_CONVERSATION", "PERSONAL_QUESTION", "CONTENT_INTEREST", "PHOTO_REQUEST", "VIDEO_REQUEST",
+  "PACK_REQUEST", "PRICE_INQUIRY", "NEGOTIATION", "PURCHASE_INTENT", "PAYMENT_QUESTION", "PAYMENT_CONFIRMATION", "DELIVERY_REQUEST", "POST_PURCHASE",
+  "COMPLAINT", "OBJECTION", "CLOSING", "HUMAN_SUPPORT"] as const;
+export const STATES = ["NEW", "GREETING", "IDENTIFICATION", "CONVERSATION", "INTEREST", "CONTENT_DISCOVERY", "OFFER", "NEGOTIATION", "ORDER", "PAYMENT",
+  "DELIVERY", "POST_SALE", "CLOSED"] as const;
+export const ACTIONS = ["CONTINUE_CONVERSATION", "ASK_QUESTION", "PRESENT_INFORMATION", "SEARCH_CONTENT", "PRESENT_OFFER", "NEGOTIATE", "CREATE_ORDER",
+  "GENERATE_PAYMENT", "CHECK_PAYMENT", "DELIVER_CONTENT", "PROVIDE_SUPPORT", "CLOSE_CONVERSATION"] as const;
+
+type Item = { id: string; kind: string; name: string; description?: string | null; price_cents: number; min_cents: number; files?: number };
+type ToolLog = { tool: string; ok: boolean; ms: number; error?: string };
+export type Turn = {
+  bot: Bot; lead: Lead; agent: any; products: any[]; ai: any; s: any; sec: any; dry: boolean;
+  queue: Out[]; tools: ToolLog[]; stop?: "minor"; catalog?: Item[]; previews?: Content[];
+};
+
+// ============================================================ CONTEXT ENGINE + MEMORY ENGINE
+async function catalogOf(t: Turn): Promise<Item[]> {
+  if (t.catalog) return t.catalog;
+  const ai = t.ai;
+  const legacy = t.products.filter((p) => (p.kind === "plan" ? (ai.allowPlans || [p.id]).includes(p.id) : (ai.allowPacks || [p.id]).includes(p.id)))
+    .map((p) => ({ id: p.id, kind: p.kind === "plan" ? "PLAN" : "PRODUCT", name: p.name, description: p.description, price_cents: p.price_cents, min_cents: floorFor(ai, p) }));
+  const inv = (await searchContent(t.lead.workspace_id, t.bot.agent_id || null)).map((c) => ({ id: "c:" + c.id, kind: c.kind, name: c.name,
+    description: c.description, price_cents: c.price_cents, min_cents: c.min_price_cents, files: c.files }));
+  t.catalog = [...inv, ...legacy];
+  return t.catalog;
+}
+/** retrieve_memory */
+export const retrieveMemory = (ws: string, leadId: string) => getMemory(ws, leadId);
+/** update_memory */
+export const updateMemory = (ws: string, leadId: string, data: Record<string, unknown>) => saveMemory(ws, leadId, data);
+/** get_purchase_history */
+export async function getPurchaseHistory(ws: string, leadId: string) {
+  const { data } = await sb.rpc("get_customer_purchases", { p_ws: ws, p_customer: leadId });
+  return (data || []).slice(0, 5);
+}
+/** summarize_conversation — o resumo é escrito pelo modelo no fim de cada turno e guardado como memória de longo prazo */
+export const summarizeConversation = (ws: string, leadId: string, summary: string) =>
+  summary?.trim() ? saveMemory(ws, leadId, { last_interaction_summary: summary.trim().slice(0, 300) }) : Promise.resolve(0);
+
+/** get_context — representação estruturada do contexto (curto prazo, longo prazo, compras, preferências, estado, pagamento). */
+export async function getContext(t: Turn) {
+  const ws = t.lead.workspace_id;
+  const [mem, purchases, pending, cat] = await Promise.all([
+    retrieveMemory(ws, t.lead.id),
+    getPurchaseHistory(ws, t.lead.id),
+    sb.rpc("get_pending_orders", { p_ws: ws, p_customer: t.lead.id }).then((r) => (r.data || []).slice(0, 1)),
+    catalogOf(t),
+  ]);
+  const { summary, ...longTerm } = { summary: mem.last_interaction_summary, ...mem };
+  delete (longTerm as any).last_interaction_summary;
+  const prefs = Object.fromEntries(Object.entries(mem).filter(([k]) => ["communication_style", "preferences", "interests"].includes(k)));
+  return {
+    customer: { name: mem.nome || (/^\d+$/.test(t.lead.name || "") ? null : t.lead.name) || null, channel: t.bot.platform, first_contact: (t.lead as any).started_at || null,
+      age_confirmed: t.ai.adult ? !!t.s.ageOk : "não se aplica" },
+    conversation_state: t.s.state || "NEW",
+    short_term_memory: `últimas ${Math.min((t.s.hist || []).length, 16)} mensagens no histórico abaixo`,
+    long_term_memory: longTerm,
+    preference_memory: prefs,
+    conversation_summary: summary || null,
+    purchase_memory: purchases.map((p: any) => ({ order_id: p.order_id, title: p.title, paid: brl(p.agreed_amount), state: p.order_state })),
+    discussed_items: t.s.discussed || [],
+    last_offer: t.s.lastOffer ? { items: t.s.lastOffer.items, amount: brl(t.s.lastOffer.amount), accepted: !!t.s.lastOffer.accepted } : null,
+    pending_order: pending[0] ? { order_id: pending[0].order_id, title: pending[0].title, amount: brl(pending[0].agreed_amount) } : null,
+    previews_sent: (t.s.sent || []).length,
+    catalog_summary: { photos: cat.filter((c) => c.kind === "PHOTO").length, videos: cat.filter((c) => c.kind === "VIDEO").length,
+      packs: cat.filter((c) => c.kind === "PACK").length, other: cat.filter((c) => !["PHOTO", "VIDEO", "PACK"].includes(c.kind)).length },
+  };
+}
+
+// ============================================================ TOOL ROUTER
+const reais = (c: number) => Math.round(c) / 100;
+const pub = (i: Item) => ({ id: i.id, type: i.kind, name: i.name, description: i.description || undefined, price: brl(i.price_cents), files: i.files });
+const needAge = (t: Turn) => (t.ai.adult && !t.s.ageOk ? { ok: false, error: "age_not_confirmed", hint: "pergunte (de leve) se a pessoa é maior de 18 e use register_age" } : null);
+
+export const TOOL_SPECS = [
+  { name: "register_age", description: "Registra a idade que a pessoa informou ou confirmou (ex.: 'tenho 25', 'sou maior'). Obrigatório antes de preços, prévias ou Pix quando o conteúdo é +18.", parameters: { type: "object", properties: { age: { type: "number", description: "idade em anos; use 18 se ela só disse que é maior de idade" } }, required: ["age"] } },
+  { name: "search_content", description: "Lista o que está à venda (fotos, vídeos, packs, planos) com preço. Use antes de falar de qualquer produto ou preço.", parameters: { type: "object", properties: { type: { type: "string", enum: ["PHOTO", "VIDEO", "PACK", "PLAN", "ANY"] }, max_price_reais: { type: "number" } } } },
+  { name: "get_content_details", description: "Detalhes de um item do catálogo pelo id.", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+  { name: "send_preview", description: "Envia a próxima prévia grátis autorizada (nunca conteúdo pago). Use quando a pessoa pedir para ver antes.", parameters: { type: "object", properties: {} } },
+  { name: "calculate_offer", description: "Avalia um valor para um ou mais itens. Sem 'offered_reais': devolve o preço. Com 'offered_reais' (proposta do cliente): diz se aceita ou qual contraproposta fazer. Nunca invente valores: use sempre o resultado.", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, offered_reais: { type: "number" } }, required: ["item_ids"] } },
+  { name: "generate_pix", description: "Cria o pedido e o Pix. SOMENTE depois que a pessoa aceitou claramente os itens e o valor. O valor tem que ser o preço cheio ou um valor aprovado por calculate_offer nesta conversa.", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, amount_reais: { type: "number" } }, required: ["item_ids", "amount_reais"] } },
+  { name: "resend_pix", description: "Reenvia o Pix copia e cola do pedido pendente.", parameters: { type: "object", properties: {} } },
+  { name: "check_payment", description: "Consulta o pagamento no sistema financeiro. Use quando a pessoa disser que pagou ou mandar comprovante. Só o resultado desta ferramenta confirma pagamento.", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
+  { name: "get_order_status", description: "Situação de um pedido (pagamento e entregas).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
+  { name: "send_photo", description: "Reenvia as fotos de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" } }, required: ["order_id"] } },
+  { name: "send_video", description: "Reenvia os vídeos de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" } }, required: ["order_id"] } },
+  { name: "send_pack", description: "Reenvia todos os arquivos de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" } }, required: ["order_id"] } },
+  { name: "get_customer_memory", description: "Lê a memória salva desta pessoa.", parameters: { type: "object", properties: {} } },
+  { name: "save_customer_memory", description: "Salva fatos úteis que a pessoa contou (nome, preferências, interesses, estilo). Nunca dados sensíveis (documentos, endereço, saúde, dados bancários).", parameters: { type: "object", properties: { data: { type: "object", properties: { nome: { type: "string" }, preferences: { type: "string" }, interests: { type: "string" }, communication_style: { type: "string" }, relevant_information: { type: "string" } } } }, required: ["data"] } },
+  { name: "request_human_support", description: "Passa a conversa para uma pessoa da equipe (pedido explícito, reclamação, reembolso, problema que você não resolve).", parameters: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] } },
+];
+
+async function orderFor(t: Turn, orderId?: string) {
+  let q = sb.from("orders").select("*").eq("workspace_id", t.lead.workspace_id).eq("lead_id", t.lead.id);
+  q = orderId ? q.eq("id", orderId) : q.in("status", ["pendente", "pago", "divergente"]).order("created_at", { ascending: false }).limit(1);
+  const { data } = await q.maybeSingle();
+  return data as any;
+}
+
+export async function runTool(t: Turn, name: string, args: any): Promise<any> {
+  const ws = t.lead.workspace_id;
+  switch (name) {
+    case "register_age": {
+      const age = Math.floor(Number(args.age));
+      if (!Number.isFinite(age) || age < 1 || age > 120) return { ok: false, error: "idade_invalida" };
+      if (age < 18) {
+        t.stop = "minor";
+        if (!t.dry) {
+          await sb.from("leads").update({ blocked: true }).eq("workspace_id", ws).eq("id", t.lead.id);
+          await sb.from("conversations").update({ handler: "encerrado", attention: true }).eq("workspace_id", ws).eq("lead_id", t.lead.id);
+        }
+        return { ok: true, minor: true, instruction: "encerre com educação: só atende maiores de 18" };
+      }
+      t.s.ageOk = true;
+      return { ok: true, age_confirmed: true };
+    }
+    case "search_content": {
+      const g = needAge(t); if (g) return g;
+      const type = String(args.type || "ANY").toUpperCase();
+      const max = args.max_price_reais ? Math.round(Number(args.max_price_reais) * 100) : 0;
+      const list = (await catalogOf(t)).filter((i) => (type === "ANY" || (type === "PLAN" ? ["PLAN", "PRODUCT"].includes(i.kind) : i.kind === type)) && (!max || i.price_cents <= max));
+      for (const i of list.slice(0, 5)) if (!(t.s.discussed || []).includes(i.id)) t.s.discussed = [...(t.s.discussed || []), i.id].slice(-10);
+      return { ok: true, count: list.length, items: list.slice(0, 15).map(pub), cheapest: list.length ? brl(Math.min(...list.map((i) => i.price_cents))) : null };
+    }
+    case "get_content_details": {
+      const g = needAge(t); if (g) return g;
+      const i = (await catalogOf(t)).find((x) => x.id === String(args.id));
+      return i ? { ok: true, item: pub(i) } : { ok: false, error: "item_nao_encontrado" };
+    }
+    case "send_preview": {
+      const g = needAge(t); if (g) return g;
+      const max = Number(t.ai.maxSamples ?? 3);
+      t.s.sent = t.s.sent || [];
+      if (t.s.sent.length >= max) return { ok: false, error: "limite_de_previas", hint: "conduza para a decisão" };
+      if (t.dry) { t.s.sent.push("dry"); return { ok: true, simulated: true, preview: "prévia (teste)" }; }
+      const pv = await nextPreview(ws, t.bot.agent_id || null, t.s.sent).catch(() => null);
+      if (pv) { t.s.sent.push(pv.key); t.queue.push({ media: [pv.media] }); return { ok: true, preview: pv.name, type: pv.media.type === "video" ? "vídeo" : "foto" }; }
+      const legacy = (t.ai.samples || []).find((id: string) => !t.s.sent.includes(id));
+      if (legacy) { t.s.sent.push(legacy); t.queue.push({ media: await mediaUrls(ws, [legacy]) }); return { ok: true, preview: "amostra" }; }
+      return { ok: false, error: "sem_previas_disponiveis" };
+    }
+    case "calculate_offer": {
+      const g = needAge(t); if (g) return g;
+      const cat = await catalogOf(t);
+      const ids = [...new Set((args.item_ids || []).map(String))];
+      const list = ids.map((id) => cat.find((c) => c.id === id)).filter(Boolean) as Item[];
+      if (!list.length || list.length !== ids.length) return { ok: false, error: "item_invalido", valid_ids: cat.slice(0, 15).map((c) => c.id) };
+      const v = validateCharge(list, 0);
+      if (!v.ok) return { ok: false, error: v.reason };
+      const key = ids.sort().join("+");
+      if (args.offered_reais == null) {
+        t.s.lastOffer = { items: ids, amount: v.list, accepted: false };
+        return { ok: true, list_price: brl(v.list), can_negotiate: v.floor < v.list };
+      }
+      const offered = Math.round(Number(args.offered_reais) * 100);
+      if (offered >= v.floor) {
+        const amount = Math.min(offered, v.list);
+        t.s.lastOffer = { items: ids, amount, accepted: true };
+        return { ok: true, accept: true, amount: brl(amount), amount_reais: reais(amount) };
+      }
+      // contraproposta em degraus: começa perto do preço cheio e só chega ao mínimo no fim
+      t.s.neg = t.s.neg || {};
+      const round = (t.s.neg[key] = (t.s.neg[key] || 0) + 1);
+      const steps = [0.8, 0.55, 0.3, 0];
+      const counter = Math.max(v.floor, Math.round((v.floor + (v.list - v.floor) * steps[Math.min(round - 1, steps.length - 1)]) / 100) * 100);
+      t.s.lastOffer = { items: ids, amount: counter, accepted: false };
+      return { ok: true, accept: false, counter: brl(counter), counter_reais: reais(counter), final: counter === v.floor,
+        hint: counter === v.floor ? "este é o menor valor possível; se não der, ofereça um item mais barato" : "faça a contraproposta com naturalidade" };
+    }
+    case "generate_pix": {
+      const g = needAge(t); if (g) return g;
+      const cat = await catalogOf(t);
+      const ids = [...new Set((args.item_ids || []).map(String))];
+      const list = ids.map((id) => cat.find((c) => c.id === id)).filter(Boolean) as Item[];
+      if (!list.length || list.length !== ids.length) return { ok: false, error: "item_invalido" };
+      const amount = Math.round(Number(args.amount_reais) * 100);
+      const v = validateCharge(list, amount);
+      if (!v.ok) return { ok: false, error: v.reason };
+      if (amount < v.floor) return { ok: false, error: "abaixo_do_minimo", hint: "use calculate_offer com a proposta da pessoa" };
+      if (amount > v.list) return { ok: false, error: "acima_do_preco" };
+      const approved = amount === v.list || (t.s.lastOffer && t.s.lastOffer.items.slice().sort().join("+") === ids.slice().sort().join("+") && t.s.lastOffer.amount === amount);
+      if (!approved) return { ok: false, error: "valor_nao_aprovado", hint: "valide o valor com calculate_offer antes" };
+      if (t.dry) { t.s.dryCharge = { items: ids, amount: amount / 100 }; return { ok: true, simulated: true, order_id: "teste", amount: brl(amount) }; }
+      await cancelJobs(ws, "lembrete", "leadId", t.lead.id);
+      await sb.from("leads").update({ saw_offer: true }).eq("workspace_id", ws).eq("id", t.lead.id);
+      t.s.pending = { custom: { items: ids, amount, resolved: list.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: i.price_cents })) }, bumps: [], idx: 99, via: "chat" };
+      const r = await createPix(t.bot, t.lead, t.agent, t.products, t.s, { queue: t.queue });
+      if (r.error) return { ok: false, error: r.error, hint: "diga que vai verificar e já volta; a equipe foi avisada" };
+      t.s.lastOffer = { items: ids, amount, accepted: true };
+      return { ok: true, order_id: r.orderId, amount: brl(amount), pix_sent_after_your_message: true };
+    }
+    case "resend_pix": {
+      const o = await orderFor(t);
+      if (!o || o.status !== "pendente" || !o.pix_code) return { ok: false, error: "sem_pix_pendente" };
+      if (!t.dry) t.queue.push({ text: `Pix copia e cola 👇\n\n${o.pix_code}` });
+      return { ok: true, order_id: o.id, amount: brl(o.amount_cents + (o.bump_cents || 0)) };
+    }
+    case "check_payment": {
+      const o = await orderFor(t, args.order_id);
+      if (!o) return { ok: true, status: "NO_ORDER" };
+      if (o.status === "pago") return { ok: true, status: "PAID", order_id: o.id, delivered: true };
+      if (o.status === "divergente") return { ok: true, status: "PAYMENT_MISMATCH", hint: "chame a equipe" };
+      if (o.status !== "pendente") return { ok: true, status: "NOT_PAID", order_state: o.status };
+      // consulta real no Mercado Pago (caso o aviso automático ainda não tenha chegado)
+      if (!String(o.payment_id || "").startsWith("teste_") && t.sec.mp_access_token) {
+        try {
+          const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 10_000);
+          const r = await fetch(`https://api.mercadopago.com/v1/payments/${o.payment_id}`, { headers: { Authorization: `Bearer ${t.sec.mp_access_token}` }, signal: ctrl.signal });
+          clearTimeout(tm);
+          const p = await r.json();
+          if (p.status === "approved" && paymentMatches(o, p)) {
+            if (!t.dry) await fulfill(ws, o.id); // mesma rotina do aviso automático (idempotente)
+            return { ok: true, status: "PAID", order_id: o.id, just_confirmed: true, delivered: true };
+          }
+          return { ok: true, status: "PENDING", provider_status: p.status || "desconhecido" };
+        } catch { return { ok: false, error: "consulta_indisponivel", hint: "diga que vai conferir e que a liberação é automática quando o pagamento cair" }; }
+      }
+      return { ok: true, status: "PENDING", note: "pagamento ainda não identificado; a liberação é automática quando cair" };
+    }
+    case "get_order_status": {
+      const o = await orderFor(t, args.order_id);
+      if (!o) return { ok: true, status: "NO_ORDER" };
+      const { data: g } = await sb.from("gabi_orders").select("order_state,payment_status").eq("workspace_id", ws).eq("order_id", o.id).maybeSingle();
+      const { data: d } = await sb.from("deliveries").select("status").eq("workspace_id", ws).eq("order_id", o.id);
+      return { ok: true, order_id: o.id, title: o.product_name, amount: brl(o.amount_cents + (o.bump_cents || 0)), state: g?.order_state, payment: g?.payment_status,
+        deliveries: { total: (d || []).length, sent: (d || []).filter((x) => x.status === "enviado").length, failed: (d || []).filter((x) => x.status === "falhou").length } };
+    }
+    case "send_photo": case "send_video": case "send_pack": {
+      const o = await orderFor(t, args.order_id);
+      if (!o) return { ok: false, error: "pedido_nao_encontrado" };
+      if (o.status !== "pago") return { ok: false, error: "pagamento_pendente", hint: "nada é entregue antes do pagamento confirmado" };
+      if (t.dry) return { ok: true, simulated: true };
+      await prepareDeliveries(ws, o.id, t.lead.id);
+      await sb.from("deliveries").update({ attempts: 0 }).eq("workspace_id", ws).eq("order_id", o.id).eq("status", "falhou");
+      const r = await runDeliveries(ws, o.id, t.bot, t.lead);
+      return { ok: true, resent: r.ok, failed: r.fail, note: r.ok + r.fail === 0 ? "tudo deste pedido já foi entregue antes" : undefined };
+    }
+    case "get_customer_memory": return { ok: true, memory: await retrieveMemory(ws, t.lead.id) };
+    case "save_customer_memory": {
+      if (t.dry) return { ok: true, simulated: true };
+      const n = await updateMemory(ws, t.lead.id, args.data || {});
+      const nome = String(args.data?.nome || "").trim();
+      if (nome && (!t.lead.name || /^\d+$/.test(t.lead.name) || t.lead.name === "Cliente")) await sb.from("leads").update({ name: nome.slice(0, 60) }).eq("workspace_id", ws).eq("id", t.lead.id);
+      return { ok: true, saved: n };
+    }
+    case "request_human_support": {
+      if (!t.dry) await sb.from("conversations").update({ handler: "humano", attention: true }).eq("workspace_id", ws).eq("lead_id", t.lead.id);
+      return { ok: true, handed_off: true, instruction: "avise que uma pessoa da equipe vai responder" };
+    }
+  }
+  return { ok: false, error: "ferramenta_desconhecida" };
+}
+
+async function routeTool(t: Turn, name: string, rawArgs: string) {
+  const t0 = Date.now();
+  let args: any = {};
+  try { args = JSON.parse(rawArgs || "{}"); } catch { t.tools.push({ tool: name, ok: false, ms: 0, error: "parametros_invalidos" }); return { ok: false, error: "parametros_invalidos" }; }
+  try {
+    const res = await Promise.race([runTool(t, name, args), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 20_000))]) as any;
+    t.tools.push({ tool: name, ok: !!res?.ok, ms: Date.now() - t0, error: res?.ok ? undefined : res?.error });
+    return res;
+  } catch (e) {
+    t.tools.push({ tool: name, ok: false, ms: Date.now() - t0, error: (e as Error).message });
+    return { ok: false, error: (e as Error).message === "timeout" ? "tempo_esgotado" : "falha_interna" };
+  }
+}
+
+// ============================================================ DECISION + RESPONSE (prompt de sistema)
+function systemPrompt(t: Turn, channel: string) {
+  const ai = t.ai, id = identityOf(t.agent);
+  const first = (t.lead.name || "").split(" ")[0];
+  const lines = (x?: string) => (x || "").split("\n").map((s) => s.trim()).filter(Boolean).map((s) => "- " + s.replace(/^-\s*/, "")).join("\n");
+  return `${identityBlock(id, channel)}
+
+${responseRules(id, channel, /^\d+$/.test(first) ? "" : first)}
+
+# MISSÃO E OBJETIVOS
+${(ai.mission || "").trim() || "Atender bem e vender quando fizer sentido para a pessoa."}
+${lines(ai.goals)}
+${ai.steps ? `\n# ROTEIRO (guia, não sequência rígida)\n${lines(ai.steps)}` : ""}
+${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
+
+# REGRAS COMERCIAIS (o sistema valida tudo)
+- Preços, prévias, pedidos, Pix, pagamentos e entregas: SEMPRE pelas ferramentas. Nunca invente preço, item, desconto, status de pagamento ou entrega.
+- Fale de produtos só depois de search_content. Para preço ou proposta do cliente, use calculate_offer e siga o resultado (aceitar ou contrapropor exatamente o valor retornado).
+- Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. O QR Code e o copia e cola são enviados pelo sistema logo depois da sua mensagem — não escreva código Pix.
+- "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado. Nunca diga que liberou ou entregou sem confirmação.
+- Entregas só de pedidos pagos (send_photo / send_video / send_pack). Prévias só pela send_preview.
+- Se uma ferramenta falhar, não finja sucesso: diga com naturalidade que vai verificar.
+${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precisa estar confirmada (register_age). Menor de idade: encerre com educação. Conversa charmosa e sugestiva, sem descrições sexuais explícitas; sem encontros, chamadas, conteúdo ao vivo ou promessa de relacionamento.` : ""}
+- Reclamação, reembolso, pedido de humano ou algo que você não resolve: request_human_support.
+- Salve fatos úteis que a pessoa contar (nome, preferências, interesses) com save_customer_memory. Nunca dados sensíveis.
+${lines(ai.rules)}
+${ai.limits ? `\n# LIMITES (nunca faça)\n${lines(ai.limits)}` : ""}
+
+# ESTADOS DA CONVERSA (mude só quando o contexto justificar; enviar mensagem não avança estado)
+${STATES.join(", ")}
+
+# INTENÇÕES POSSÍVEIS (uma mensagem pode ter várias; considere o histórico)
+${INTENTS.join(", ")}
+
+# AÇÕES POSSÍVEIS
+${ACTIONS.join(", ")}
+
+# SAÍDA FINAL
+Depois de usar as ferramentas necessárias, responda SOMENTE com um JSON:
+{"intents": [intenções da ÚLTIMA mensagem], "state": "estado atual", "action": "ação principal deste turno",
+ "replies": ["1 ou 2 mensagens curtas"], "summary": "1 frase resumindo a conversa até agora (para memória)"}`;
+}
+
+async function callOpenAI(key: string, model: string | undefined, messages: any[], withTools: boolean) {
+  const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 35_000);
+  try {
+    const r = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST", signal: ctrl.signal,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model: model || "gpt-4o-mini", temperature: 0.6, max_tokens: 450, messages, response_format: { type: "json_object" },
+        ...(withTools ? { tools: TOOL_SPECS.map((f) => ({ type: "function", function: f })), tool_choice: "auto", parallel_tool_calls: true } : {}) }),
+    });
+    const j = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, error: j?.error?.message, msg: j?.choices?.[0]?.message };
+  } catch (e) { return { ok: false, status: 0, error: (e as Error).message, msg: null }; }
+  finally { clearTimeout(tm); }
+}
+
+// ============================================================ ORQUESTRADOR
+export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dry?: boolean; history?: { role: string; content: string }[] } = {}) {
+  const dry = !!opts.dry;
+  const { agent, products } = await getAgent(lead.workspace_id, bot.agent_id || "");
+  const sec = await secrets(lead.workspace_id);
+  const ai = agent?.ai || {};
+  if (!sec.openai_key) {
+    if (dry) return { error: "Configure a chave da OpenAI em Integrações." };
+    await sb.from("conversations").update({ attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+    return send(bot, lead, { text: "Recebi sua mensagem! Já já te respondo 🙂" });
+  }
+  const s = dry ? { hist: (opts.history || []).slice(0, -1) } as any : await getSession(lead);
+  const t: Turn = { bot, lead, agent, products, ai, s, sec, dry, queue: [], tools: [] };
+
+  // economia: quem enrola depois do Pix ou só conversa sem comprar recebe uma despedida e a IA para (o pagamento reabre)
+  if (!dry) {
+    const maxTurns = Number(ai.maxTurns ?? 25), maxAfterPix = Number(ai.maxAfterPix ?? 4);
+    s.turns = (s.turns || 0) + 1;
+    const pend = s.lastOrder ? (await sb.from("orders").select("status").eq("workspace_id", lead.workspace_id).eq("id", s.lastOrder).maybeSingle()).data : null;
+    const pixPending = pend?.status === "pendente";
+    s.afterPix = pixPending ? (s.afterPix || 0) + 1 : 0;
+    if ((maxAfterPix > 0 && s.afterPix > maxAfterPix) || (maxTurns > 0 && s.turns > maxTurns)) {
+      await setSession(lead, s);
+      await sb.from("conversations").update({ handler: "encerrado", current_stage: "CLOSED" }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+      await agentLog(lead.workspace_id, lead.id, bot.agent_id, "parou_de_responder", true, { motivo: pixPending ? "enrolou apos o pix" : "limite de mensagens", turnos: s.turns });
+      return send(bot, lead, { text: fill((ai.stopText || "").trim() || (pixPending ? "Fico no aguardo do seu pagamento 😉 Assim que cair, te libero na hora." : "Quando decidir, é só me chamar por aqui 😉"), lead) });
+    }
+  }
+  // idade dita no texto também conta (o servidor não depende só do modelo)
+  if (ai.adult && !s.ageOk) {
+    const said = [...(s.hist || []).filter((h: any) => h.role === "user").map((h: any) => h.content), text].join(" ").toLowerCase();
+    const m = said.match(/\b(?:tenho|t[oô] com|to com|fiz|completei)\s*(\d{1,2})\s*(?:anos)?\b/);
+    if (m && Number(m[1]) >= 18) s.ageOk = true;
+  }
+
+  const channel = bot.platform === "telegram" ? "Telegram" : "WhatsApp";
+  const ctx = await getContext(t);
+  s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-16);
+  const messages: any[] = [
+    { role: "system", content: systemPrompt(t, channel) },
+    { role: "system", content: "CONTEXTO ESTRUTURADO DO CLIENTE (JSON):\n" + JSON.stringify(ctx) },
+    ...s.hist,
+  ];
+
+  let final: any = null;
+  for (let round = 0; round < 5 && !final; round++) {
+    const r = await callOpenAI(sec.openai_key, sec.openai_model, messages, round < 4);
+    if (!r.ok || !r.msg) { console.error("openai", r.status, r.error); break; }
+    if (r.msg.tool_calls?.length) {
+      messages.push({ role: "assistant", content: r.msg.content || null, tool_calls: r.msg.tool_calls });
+      for (const call of r.msg.tool_calls) {
+        const res = await routeTool(t, call.function?.name, call.function?.arguments);
+        messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(res) });
+      }
+      if (t.stop === "minor") break;
+      continue;
+    }
+    try { final = JSON.parse(r.msg.content || "{}"); } catch { final = null; }
+  }
+
+  // menor de idade: mensagem fixa, conversa encerrada
+  if (t.stop === "minor") {
+    if (dry) return { replies: ["Desculpa, aqui é só para maiores de 18 anos. Se cuida! 🙏"], intents: ["CLOSING"], state: "CLOSED", action: "CLOSE_CONVERSATION", tools: t.tools };
+    await agentLog(lead.workspace_id, lead.id, bot.agent_id, "menor_bloqueado", true, { tools: t.tools });
+    await logMsg(lead, "sistema", "Contato bloqueado: indicou ser menor de idade.");
+    await setSession(lead, s);
+    return send(bot, lead, { text: "Desculpa, aqui é só para maiores de 18 anos. Se cuida! 🙏" });
+  }
+
+  let replies: string[] = (Array.isArray(final?.replies) ? final.replies : final?.reply ? [final.reply] : []).map((x: any) => String(x || "").trim()).filter(Boolean).slice(0, 2);
+  const intents = (Array.isArray(final?.intents) ? final.intents : []).map(String).filter((x: string) => (INTENTS as readonly string[]).includes(x));
+  const state = (STATES as readonly string[]).includes(final?.state) ? final.state : (s.state || "CONVERSATION");
+  const action = (ACTIONS as readonly string[]).includes(final?.action) ? final.action : "CONTINUE_CONVERSATION";
+
+  // validação: a resposta não pode afirmar uma ação que a ferramenta não confirmou
+  const did = (n: string) => t.tools.some((x) => x.tool === n && x.ok);
+  const claims = replies.join(" ").toLowerCase();
+  const fake = (action === "GENERATE_PAYMENT" && !did("generate_pix") && !did("resend_pix"))
+    || (action === "DELIVER_CONTENT" && !did("send_photo") && !did("send_video") && !did("send_pack") && !did("check_payment"))
+    || (/\b(pagamento (foi )?confirmado|já caiu|recebi seu pagamento|liberei|já te enviei os arquivos)\b/.test(claims) && !did("check_payment") && !did("send_pack") && !did("send_photo") && !did("send_video"));
+  if (fake) {
+    await agentLog(lead.workspace_id, lead.id, bot.agent_id, "resposta_bloqueada", false, { motivo: "afirmava ação não confirmada", action, replies });
+    replies = ["Deixa eu conferir uma coisinha aqui e já te respondo 🙏"];
+  }
+  if (!replies.length) replies = ["Só um instante que já te respondo 🙏"];
+
+  if (dry) return { replies, intents, state, action, tools: t.tools, queued: t.queue.length,
+    charge: t.s.dryCharge || null, previews: t.s.sent?.length || 0, handoff: did("request_human_support") };
+
+  // envio: resposta primeiro, depois o que as ferramentas geraram (prévia, QR Code, copia e cola)
+  for (const r of replies) await send(bot, lead, { text: r });
+  for (const q of t.queue) await send(bot, lead, q);
+
+  // registro + memória
+  s.hist.push({ role: "assistant", content: replies.join("\n") });
+  s.state = state;
+  await setSession(lead, s);
+  await sb.from("conversations").update({ current_stage: state }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+  if (final?.summary) await summarizeConversation(lead.workspace_id, lead.id, String(final.summary));
+  await agentLog(lead.workspace_id, lead.id, bot.agent_id, "turno", true, { intents, state, action, tools: t.tools, enviados: t.queue.length });
+}
