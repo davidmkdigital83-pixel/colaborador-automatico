@@ -33,11 +33,15 @@ export async function beforeTool(t: GuardTurn, name: string, args: any, known: S
   if (args?.customer_id && String(args.customer_id) !== t.lead.id) return deny("cliente_invalido");
   // conteúdo citado por id precisa existir no catálogo deste agente (ou ser de um pedido deste cliente — conferido pela entrega)
   const ids = [args?.content_id, args?.pack_id, ...(Array.isArray(args?.item_ids) ? args.item_ids : []), ...(Array.isArray(args?.ids) ? args.ids : [])]
-    .filter((x) => typeof x === "string" && ID_RE.test(x)).map((x: string) => (x.startsWith("c:") ? x : "c:" + x));
-  if (ids.length && t.catalog && !/^send_|retry_delivery|get_delivery_status/.test(name)) {
-    const cat = new Set(t.catalog.map((c) => c.id));
-    const missing = ids.filter((i) => !cat.has(i));
-    if (missing.length) return deny("conteudo_inexistente", { hint: "use só ids devolvidos pela busca" });
+    .filter((x) => typeof x === "string" && ID_RE.test(x)) as string[];
+  if (ids.length && !/^send_|retry_delivery|get_delivery_status/.test(name)) {
+    const cat = new Set((t.catalog || []).map((c) => c.id));
+    const rest = ids.filter((i) => !cat.has(i) && !cat.has("c:" + i)).map((i) => i.replace(/^c:/, ""));
+    if (rest.length) { // confere no banco: existe neste workspace como conteúdo ou produto?
+      const [c1, p1] = await Promise.all([sb.from("contents").select("id").eq("workspace_id", ws).neq("status", "arquivado").in("id", rest), sb.from("products").select("id").eq("workspace_id", ws).in("id", rest)]);
+      const have = new Set([...(c1.data || []), ...(p1.data || [])].map((x: any) => String(x.id)));
+      if (rest.some((i) => !have.has(i))) return deny("conteudo_inexistente", { hint: "use só ids devolvidos pela busca" });
+    }
   }
   return null;
 }
