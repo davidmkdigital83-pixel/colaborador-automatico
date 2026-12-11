@@ -307,6 +307,10 @@ export async function sweepDeliveries(count: (k: string) => void) {
     if (!r.ok && ["pagamento_reembolsado", "pagamento_cancelado", "valor_divergente", "pagamento_expirado", "pedido_inexistente"].includes(r.reason || "")) {
       // pagamento não vale mais: o que estava na fila não sai
       await sb.from("deliveries").update({ state: "FAILED", failure_kind: "permanent", last_error: r.reason }).eq("workspace_id", d.workspace_id).eq("order_id", d.order_id).in("state", ["QUEUED", "RETRYING"]);
+    } else if (!r.ok) {
+      // ainda sem autorização (ex.: pago à mão sem pagamento oficial): aguarda sem travar a fila dos outros pedidos (Fase 8)
+      await sb.from("deliveries").update({ next_attempt_at: new Date(Date.now() + 30 * 60_000).toISOString(), last_error: r.reason || "aguardando_autorizacao" })
+        .eq("workspace_id", d.workspace_id).eq("order_id", d.order_id).in("state", ["QUEUED", "RETRYING"]);
     }
     count("entrega_processada");
   }
