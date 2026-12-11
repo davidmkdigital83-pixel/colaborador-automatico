@@ -297,6 +297,7 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 - Entregas só de pedidos pagos (send_photo / send_video / send_pack). Prévias só pela send_preview.
 - Se uma ferramenta falhar, não finja sucesso: diga com naturalidade que vai verificar.
 - A liberação do conteúdo é AUTOMÁTICA quando o pagamento cai: não peça para a pessoa avisar nem para mandar comprovante (comprovante não libera nada).
+- Gostos e opiniões pessoais que não estão na sua identidade (time, música, comida…): não invente; responda de leve sem se comprometer e devolva a pergunta.
 - Não presuma o gênero da pessoa (evite "tranquila/tranquilo", "querida/querido") até ela deixar claro.
 - Quando a pessoa disser o nome, chame save_customer_memory com {"nome": ...} no mesmo turno. Se o contexto trouxer o nome, use-o ao cumprimentar quem voltou.
 ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precisa estar confirmada (register_age). Menor de idade: encerre com educação. Conversa charmosa e sugestiva, sem descrições sexuais explícitas; sem encontros, chamadas, conteúdo ao vivo ou promessa de relacionamento.` : ""}
@@ -418,6 +419,12 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
 
   let replies: string[] = (Array.isArray(final?.replies) ? final.replies : final?.reply ? [final.reply] : []).map((x: any) => String(x || "").trim()).filter(Boolean).slice(0, 2);
   const intents = (Array.isArray(final?.intents) ? final.intents : []).map(String).filter((x: string) => (INTENTS as readonly string[]).includes(x));
+  // classificação híbrida: palavras inequívocas completam a leitura do modelo (multi-intenção)
+  const low = text.toLowerCase();
+  const kw: [RegExp, string][] = [[/\bfotos?\b|\bfotinh/, "PHOTO_REQUEST"], [/\bv[ií]deos?\b/, "VIDEO_REQUEST"], [/\bpacks?\b/, "PACK_REQUEST"],
+    [/\b(quanto|pre[cç]o|valor)\b/, "PRICE_INQUIRY"], [/\b(j[aá] paguei|paguei|comprovante)\b|enviou uma imagem/, "PAYMENT_CONFIRMATION"],
+    [/\b(atendente|humano|pessoa de verdade|falar com algu[eé]m)\b/, "HUMAN_SUPPORT"]];
+  for (const [re, it] of kw) if (re.test(low) && !intents.includes(it)) intents.push(it);
   const state = (STATES as readonly string[]).includes(final?.state) ? final.state : (s.state || "CONVERSATION");
   const action = (ACTIONS as readonly string[]).includes(final?.action) ? final.action : "CONTINUE_CONVERSATION";
 
