@@ -212,7 +212,12 @@ export async function upsertLead(bot: Bot, chatId: string, name: string, usernam
   }
   const lead = { workspace_id: bot.workspace_id, id: rid("ld"), agent_id: bot.agent_id, name: name || "Cliente", chat_id: chatId, bot_id: bot.id, platform: bot.platform,
     username, source, link_id, saw_offer: false, started_at: new Date().toISOString(), origin: "bot" };
-  await sb.from("leads").insert(lead);
+  const { error } = await sb.from("leads").insert(lead);
+  if (error?.code === "23505") {
+    // primeira mensagem chegou duas vezes ao mesmo tempo: usa o contato que ficou gravado (nunca um id que não existe)
+    const { data: again } = await sb.from("leads").select("*").eq("workspace_id", bot.workspace_id).eq("bot_id", bot.id).eq("chat_id", chatId).maybeSingle();
+    if (again) return again as Lead;
+  }
   return lead as unknown as Lead;
 }
 

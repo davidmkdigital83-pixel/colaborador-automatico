@@ -28,7 +28,7 @@ export const handler = async (req: Request): Promise<Response> => {
   const t = async (n: number, test: string, fn: () => Promise<[boolean, unknown]>) => {
     try { const [pass, detail] = await fn(); R.push({ n, test, pass, detail }); } catch (e) { R.push({ n, test, pass: false, detail: "exceção: " + (e as Error).message }); }
   };
-  const mkLead = async () => { const l = await upsertLead(bot, `0009${Date.now().toString().slice(-8)}${Math.floor(Math.random() * 90 + 10)}@c.us`, "Teste F6", undefined, undefined); await conversation(l); return l as Lead; };
+  const mkLead = async () => { const l = await upsertLead(bot, `0009${Date.now().toString().slice(-6)}${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}@c.us`, "Teste F6", undefined, undefined); await conversation(l); return l as Lead; };
   const order = async (lead: Lead, items = [PHOTO], amount = 1500) => {
     const of = await upsertOffer(ws, lead.id, bot.agent_id || null, items, items.reduce((a, i) => a + i.price_cents, 0), amount, "ACCEPTED", rulesOf({}));
     const s = await getSession(lead);

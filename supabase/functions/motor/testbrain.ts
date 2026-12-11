@@ -56,7 +56,7 @@ export const handler = async (req: Request): Promise<Response> => {
   const sc = SCENARIOS[Number(b.scenario) - 1];
   const bot = await getBot(String(b.botId || ""));
   if (!sc || !bot) return json({ error: "cenário ou bot inválido" }, 400);
-  const chat = `000${900 + Number(b.scenario)}${Date.now().toString().slice(-6)}@c.us`;
+  const chat = `000${900 + Number(b.scenario)}${Date.now().toString().slice(-6)}${crypto.getRandomValues(new Uint32Array(1))[0] % 10000}@c.us`;
   const lead = await upsertLead(bot, chat, "", undefined, undefined);
   testAiOverride.set(lead.id, { priceMode: "proposta" }); // estes cenários conferem o modo de negociação
   const all: TurnResult[] = [];

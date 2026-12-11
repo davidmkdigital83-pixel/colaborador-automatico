@@ -160,7 +160,7 @@ async function unit(ws: string, botId: string) {
   const t = async (test: string, fn: () => Promise<[boolean, unknown]>) => { try { const [pass, detail] = await fn(); R.push({ test, pass, detail }); } catch (e) { R.push({ test, pass: false, detail: (e as Error).message }); } };
   const it = (id: string, kind: string, p: number, m: number): SaleItem => ({ id, kind, name: id, price_cents: p, min_cents: m });
   const bot = (await getBot(botId))!;
-  const mk = async (tag: string) => { const l = await upsertLead(bot, `000${Date.now().toString().slice(-8)}${Math.floor(Math.random() * 9)}@c.us`, `Teste F5 ${tag}`, undefined, undefined); await conversation(l); return l; };
+  const mk = async (tag: string) => { const l = await upsertLead(bot, `000${Date.now().toString().slice(-6)}${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}@c.us`, `Teste F5 ${tag}`, undefined, undefined); await conversation(l); return l; };
 
   await t("Pricing: preço, mínimo, combo, proposta e contraproposta", async () => {
     const a = it("a", "PHOTO", 1500, 1000), b = it("b", "VIDEO", 3000, 2000);
@@ -252,7 +252,7 @@ export const handler = async (req: Request): Promise<Response> => {
   const isFree = String(b.scenario).startsWith("L");
   const sc: any = isFree ? L.find((x) => x.name.startsWith(String(b.scenario) + ".")) : b.scenario === "8b" ? S.find((x) => x.name.startsWith("8b.")) : S.filter((x) => !x.name.startsWith("8b."))[Number(b.scenario) - 1];
   if (!sc) return json({ error: "cenário inválido" }, 400);
-  const lead = await upsertLead(bot, `000${isFree ? 7 : 5}${Date.now().toString().slice(-8)}${Math.floor(Math.random() * 9)}@c.us`, "", undefined, undefined);
+  const lead = await upsertLead(bot, `000${isFree ? 7 : 5}${Date.now().toString().slice(-6)}${crypto.getRandomValues(new Uint32Array(1))[0] % 100000}@c.us`, "", undefined, undefined);
   // cada cenário roda no modo de preço que testa (sem mexer no agente salvo)
   testAiOverride.set(lead.id, isFree ? { priceMode: "livre", freeMin: 10 } : { priceMode: "proposta" });
   if (sc.pre) await sc.pre(ws, lead);
