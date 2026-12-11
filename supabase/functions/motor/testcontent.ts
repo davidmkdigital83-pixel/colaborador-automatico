@@ -63,7 +63,7 @@ export const handler = async (req: Request): Promise<Response> => {
     const inner = await ins({ kind: "PACK", name: `[TESTE F4 ${run}] pack interno`, price_cents: 1000, min_price_cents: 1000 });
     const nested = await sb.from("content_pack_items").insert({ workspace_id: ws, pack_id: pack, item_id: inner, position: 2 });
     await sb.from("contents").update({ status: "arquivado" }).eq("id", inner);
-    return [!nested.error, { id: pack, pack_dentro_de_pack_recusado: !!nested.error, erro: nested.error?.message }];
+    return [!!nested.error, { id: pack, pack_dentro_de_pack_recusado: !!nested.error, erro: nested.error?.message }];
   });
   // 4. Consulta por identificador
   await t(4, "Consulta por identificador", async () => {
