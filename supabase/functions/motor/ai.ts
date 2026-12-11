@@ -114,7 +114,7 @@ ${ctx.map((c) => "- " + c).join("\n")}
 Responda SOMENTE em JSON válido:
 {"replies": [string, ...] (1 ou 2 mensagens curtas, na ordem de envio),
  "show_products": boolean (true só quando for a hora de mostrar as opções com botões),
- "charge": null | {"items": [ids dos produtos], "amount": number (valor final em reais, ex.: 447.00), "description": string (curta, ex.: "Mentoria Mensal + Pack Criativos")} — SOMENTE quando a pessoa confirmar que quer pagar,
+ "charge": null | {"items": [ids dos produtos ou conteúdos, ex.: "c:..."], "amount": number (valor final em reais, ex.: 447.00), "description": string (curta, ex.: "Mentoria Mensal + Pack Criativos")} — SOMENTE quando a pessoa confirmar que quer pagar,
  "resend_pix": boolean,
  "discount": number (0 a ${maxDisc}, o desconto percentual que você está oferecendo agora),
  "send_sample": boolean,

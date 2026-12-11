@@ -1,6 +1,7 @@
 // Ações do painel que precisam do servidor (exigem login do cliente)
 import { sb, json, CORS, FN_URL, getBot, tgCall, evo, send, secrets, userWorkspace, getAgent, Lead } from "./engine.ts";
 import { buildSystemPrompt, callModel } from "./ai.ts";
+import { prepareDeliveries, runDeliveries } from "./content.ts";
 
 export const handler = async (req: Request): Promise<Response> => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -144,6 +145,18 @@ export const handler = async (req: Request): Promise<Response> => {
           await sb.from("jobs").insert(rows); n++;
         }
         return json({ ok: true, leads: n });
+      }
+      // ---------- Reenviar entregas de um pedido pago (só o que falhou ou ficou pendente; nunca duplica)
+      case "redeliver": {
+        const { data: o } = await sb.from("orders").select("id,status,lead_id").eq("workspace_id", ws).eq("id", String(p.orderId || "")).maybeSingle();
+        if (!o) return json({ error: "Pedido não encontrado." }, 404);
+        if (o.status !== "pago") return json({ error: "Só pedidos pagos podem ser entregues." }, 400);
+        const { data: lead } = await sb.from("leads").select("*").eq("workspace_id", ws).eq("id", o.lead_id).maybeSingle();
+        const bot = lead?.bot_id ? await getBot(lead.bot_id) : null;
+        if (!lead || !bot) return json({ error: "Cliente sem canal conectado." }, 400);
+        await sb.from("deliveries").update({ attempts: 0 }).eq("workspace_id", ws).eq("order_id", o.id).eq("status", "falhou");
+        await prepareDeliveries(ws, o.id, lead.id);
+        return json({ ok: true, ...(await runDeliveries(ws, o.id, bot, lead as Lead)) });
       }
       // ---------- Testar chaves
       case "test_keys": {

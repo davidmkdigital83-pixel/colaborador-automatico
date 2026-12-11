@@ -385,6 +385,8 @@ const ROUTES=[
  {id:'assinantes',t:'Assinantes',i:'users'},
  {id:'planos',t:'Planos',i:'zap'},
  {id:'packs',t:'Packs',i:'gift'},
+ {id:'conteudos',t:'Conteúdos (+18/IA)',i:'image'},
+ {id:'entregas',t:'Entregas e pagamentos',i:'send'},
  {id:'chatters',t:'Meus chatters',i:'chat'},
  {g:'Operação'},
  {id:'agentes',t:'Agentes',i:'bot'},
@@ -1059,6 +1061,75 @@ function newChannel(){const list=discoveredChats();
 
 
 // ---------- Galeria ----------
+
+// ---------- Gabi AI: inventário de conteúdos (armazenamento privado)
+const KIND_L={PHOTO:'Foto',VIDEO:'Vídeo',PACK:'Pack'};
+async function loadContents(){try{const sb=CLOUD.sb;const [{data:c,error},{data:it}]=await Promise.all([sb.from('contents').select('*').order('created_at',{ascending:false}),sb.from('content_pack_items').select('*')]);if(error)throw error;
+  UI.contents=c||[];UI.packItems=it||[];const paths=UI.contents.filter(x=>x.storage_path).map(x=>x.storage_path);UI.thumbs={};
+  if(paths.length){const {data:urls}=await sb.storage.from('conteudo').createSignedUrls(paths,3600);(urls||[]).forEach(u=>{if(u.signedUrl)UI.thumbs[u.path]=u.signedUrl})}}
+  catch(e){UI.contents=[];toast('Erro ao carregar conteúdos: '+e.message)}render()}
+PAGES.conteudos=()=>{
+  if(!UI.contents){loadContents();return '<p class="muted">Carregando conteúdos…</p>'}
+  const f=UI.ctF||'all',list=UI.contents.filter(c=>f==='all'?!c.is_preview:f==='preview'?c.is_preview:c.kind===f&&!c.is_preview);
+  const nItems=id=>UI.packItems.filter(i=>i.pack_id===id).length;
+  return banners()+`<div class="between" style="margin-bottom:16px"><div><h1>Conteúdos</h1><p class="muted">Fotos, vídeos e packs que a IA vende na conversa. Os arquivos ficam em armazenamento <b>privado</b> e só saem por link temporário depois do pagamento confirmado.</p></div><button class="btn gold" onclick="editContent()">${ic('plus')}Novo conteúdo</button></div>
+  <div class="tabs" style="margin-bottom:14px">${[['all','Todos'],['PHOTO','Fotos'],['VIDEO','Vídeos'],['PACK','Packs'],['preview','Prévias grátis']].map(([k,l])=>`<button class="${f===k?'on':''}" onclick="UI.ctF='${k}';render()">${l}</button>`).join('')}</div>
+  ${list.length?`<div class="card pad0"><table><thead><tr><th></th><th>Nome</th><th>Tipo</th><th>Preço</th><th>Mínimo</th><th>Status</th><th></th></tr></thead><tbody>${list.map(c=>`<tr>
+   <td style="width:56px">${c.storage_path&&UI.thumbs[c.storage_path]?(c.kind==='VIDEO'||(c.mime||'').startsWith('video')?`<video src="${UI.thumbs[c.storage_path]}" style="width:44px;height:44px;object-fit:cover;border-radius:8px" muted></video>`:`<img src="${UI.thumbs[c.storage_path]}" style="width:44px;height:44px;object-fit:cover;border-radius:8px">`):`<div class="av" style="width:44px;height:44px">${c.kind==='PACK'?'📦':'?'}</div>`}</td>
+   <td><b>${esc(c.name)}</b>${c.description?`<div class="small muted">${esc(c.description).slice(0,80)}</div>`:''}</td>
+   <td>${KIND_L[c.kind]}${c.kind==='PACK'?` <span class="dim">· ${nItems(c.id)} arquivos</span>`:''}${c.is_preview?' <span class="badge gold">prévia</span>':''}</td>
+   <td>${c.is_preview?'grátis':brl(c.price_cents)}</td><td>${c.is_preview?'—':brl(c.min_price_cents)}</td>
+   <td><span class="badge ${c.status==='ativo'&&c.available?'green':''}">${c.status==='ativo'&&c.available?'à venda':c.status}</span></td>
+   <td style="white-space:nowrap"><button class="btn ghost sm" onclick="editContent('${c.id}')">Editar</button><button class="btn ghost sm" onclick="toggleContent('${c.id}')">${c.status==='ativo'?'Pausar':'Ativar'}</button><button class="btn ghost sm" onclick="delContent('${c.id}')">Excluir</button></td></tr>`).join('')}</tbody></table></div>`
+   :`<div class="card" style="text-align:center;padding:40px"><p class="muted">Nenhum conteúdo aqui ainda.</p><button class="btn gold" style="margin-top:12px" onclick="editContent()">Cadastrar o primeiro</button></div>`}
+  <p class="hint" style="margin-top:10px">A IA só oferece o que está "à venda". Packs precisam de pelo menos 1 arquivo. O mínimo nunca é revelado ao cliente.</p>`};
+function editContent(id){const c=id?UI.contents.find(x=>x.id===id):{kind:'PHOTO',status:'ativo',available:true,is_preview:false};UI.ctEdit={...c,items:id?UI.packItems.filter(i=>i.pack_id===id).map(i=>i.item_id):[]};
+  const files=UI.contents.filter(x=>x.kind!=='PACK'&&x.id!==id);
+  modal(id?'Editar conteúdo':'Novo conteúdo',`
+   <div class="field"><label class="f">Tipo</label><select class="inp" id="ctKind" ${id?'disabled':''} onchange="UI.ctEdit.kind=this.value;document.getElementById('ctFileBox').style.display=this.value==='PACK'?'none':'';document.getElementById('ctPackBox').style.display=this.value==='PACK'?'':'none'">${Object.entries(KIND_L).map(([k,l])=>`<option value="${k}" ${c.kind===k?'selected':''}>${l}</option>`).join('')}</select></div>
+   <div class="field"><label class="f">Nome interno</label><input class="inp" id="ctName" maxlength="120" value="${esc(c.name||'')}" placeholder="Ex.: Ensaio praia 01"></div>
+   <div class="field"><label class="f">Descrição (a IA usa para apresentar)</label><textarea class="inp" id="ctDesc" maxlength="1000" style="min-height:60px">${esc(c.description||'')}</textarea></div>
+   <label class="row" style="margin:6px 0 10px"><input type="checkbox" id="ctPrev" ${c.is_preview?'checked':''} onchange="document.getElementById('ctPriceBox').style.display=this.checked?'none':''"> <span>Prévia grátis (a IA pode enviar antes do pagamento)</span></label>
+   <div class="grid g2" id="ctPriceBox" style="gap:10px;${c.is_preview?'display:none':''}"><div class="field"><label class="f">Preço (R$)</label><input class="inp" id="ctPrice" type="number" min="1" step="0.01" value="${c.price_cents?(c.price_cents/100).toFixed(2):''}"></div><div class="field"><label class="f">Mínimo aceito (R$) — secreto</label><input class="inp" id="ctMin" type="number" min="1" step="0.01" value="${c.min_price_cents?(c.min_price_cents/100).toFixed(2):''}"></div></div>
+   <div class="field"><label class="f">Agente</label><select class="inp" id="ctAgent"><option value="">Todos os agentes</option>${S.agents.map(a=>`<option value="${a.id}" ${c.agent_id===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></div>
+   <div class="field" id="ctFileBox" style="${c.kind==='PACK'?'display:none':''}"><label class="f">Arquivo ${id?'(deixe vazio para manter)':''}</label><input class="inp" id="ctFile" type="file" accept="image/*,video/*"></div>
+   <div class="field" id="ctPackBox" style="${c.kind==='PACK'?'':'display:none'}"><label class="f">Arquivos do pack</label>${files.length?files.map(x=>`<label class="row" style="margin:4px 0"><input type="checkbox" class="ctItem" value="${x.id}" ${UI.ctEdit.items.includes(x.id)?'checked':''}> <span>${KIND_L[x.kind]} · ${esc(x.name)}${x.is_preview?' (prévia)':''}</span></label>`).join(''):'<p class="hint">Cadastre fotos e vídeos primeiro; depois monte o pack com eles.</p>'}</div>
+   <p id="ctErr" style="color:var(--red)"></p>`,
+   `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn gold" id="ctSave" onclick="saveContent()">Salvar</button>`)}
+async function saveContent(){const e=UI.ctEdit,err=t=>{$('#ctErr').textContent=t;$('#ctSave').disabled=false;$('#ctSave').textContent='Salvar'};
+  const kind=$('#ctKind').value,name=$('#ctName').value.trim(),prev=$('#ctPrev').checked;let price=Math.round(+$('#ctPrice').value*100),min=Math.round(+$('#ctMin').value*100);
+  if(!name)return err('Dê um nome.');if(prev){price=price||100;min=min||price}
+  if(!prev&&(!(price>=100)||!(min>=100)))return err('Preço e mínimo precisam ser de pelo menos R$ 1,00.');if(min>price)return err('O mínimo não pode ser maior que o preço.');
+  const file=$('#ctFile')?.files?.[0];if(kind!=='PACK'&&!e.storage_path&&!file)return err('Escolha o arquivo.');
+  const items=[...document.querySelectorAll('.ctItem:checked')].map(x=>x.value);if(kind==='PACK'&&!items.length)return err('Escolha os arquivos do pack.');
+  $('#ctSave').disabled=true;$('#ctSave').textContent='Salvando…';
+  try{const sb=CLOUD.sb;let path=e.storage_path||null,mime=e.mime||null;
+    if(file&&kind!=='PACK'){if(file.size>100*1024*1024)return err('Arquivo maior que 100 MB.');const ext=(file.name.split('.').pop()||'bin').toLowerCase().replace(/[^a-z0-9]/g,'');path=`${CLOUD.ws}/${crypto.randomUUID()}.${ext}`;mime=file.type||null;
+      const {error:upErr}=await sb.storage.from('conteudo').upload(path,file,{contentType:mime||undefined});if(upErr)return err('Falha no envio: '+upErr.message);
+      if(e.storage_path)await sb.storage.from('conteudo').remove([e.storage_path])}
+    const row={workspace_id:CLOUD.ws,kind,name,description:$('#ctDesc').value.trim()||null,price_cents:price,min_price_cents:min,is_preview:prev,agent_id:$('#ctAgent').value||null,storage_path:kind==='PACK'?null:path,mime,updated_at:new Date().toISOString()};
+    let id=e.id;if(id){const {error}=await sb.from('contents').update(row).eq('id',id);if(error)throw error}else{const {data,error}=await sb.from('contents').insert(row).select('id').single();if(error)throw error;id=data.id}
+    if(kind==='PACK'){await sb.from('content_pack_items').delete().eq('pack_id',id);const {error}=await sb.from('content_pack_items').insert(items.map((it,i)=>({workspace_id:CLOUD.ws,pack_id:id,item_id:it,position:i})));if(error)throw error}
+    closeModal();toast('Conteúdo salvo');UI.contents=null;render()}catch(x){err('Erro: '+x.message)}}
+async function toggleContent(id){const c=UI.contents.find(x=>x.id===id);const {error}=await CLOUD.sb.from('contents').update({status:c.status==='ativo'?'pausado':'ativo',updated_at:new Date().toISOString()}).eq('id',id);if(error)return toast(error.message);UI.contents=null;render()}
+function delContent(id){const c=UI.contents.find(x=>x.id===id);if(UI.packItems.some(i=>i.item_id===id))return toast('Este arquivo está dentro de um pack. Tire do pack antes de excluir.');
+  confirmBox(`Excluir "${esc(c.name)}"? O arquivo será apagado do armazenamento.`,async()=>{const sb=CLOUD.sb;const {error}=await sb.from('contents').delete().eq('id',id);
+    if(error)return toast(/foreign key|violates/.test(error.message)?'Este conteúdo já foi vendido; pause em vez de excluir.':error.message);if(c.storage_path)await sb.storage.from('conteudo').remove([c.storage_path]);toast('Excluído');UI.contents=null;render()})}
+
+// ---------- Gabi AI: entregas, pagamentos e decisões da IA
+async function loadDeliv(){try{const sb=CLOUD.sb;const [d,p,l]=await Promise.all([sb.from('deliveries').select('*, contents(name,kind)').order('created_at',{ascending:false}).limit(200),
+   sb.from('payments').select('*').order('created_at',{ascending:false}).limit(100),sb.from('agent_logs').select('*').order('created_at',{ascending:false}).limit(100)]);
+  UI.deliv={d:d.data||[],p:p.data||[],l:l.data||[]}}catch(e){UI.deliv={d:[],p:[],l:[]};toast(e.message)}render()}
+PAGES.entregas=()=>{if(!UI.deliv){loadDeliv();return '<p class="muted">Carregando…</p>'}
+  const t=UI.dvT||'d',{d,p,l}=UI.deliv,when=x=>new Date(x).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  const fails=d.filter(x=>x.status==='falhou').length,stc={enviado:'green',falhou:'red',pendente:'',enviando:'gold'};
+  const byOrder=[...new Set(d.filter(x=>x.status==='falhou').map(x=>x.order_id))];
+  return banners()+`<div class="between" style="margin-bottom:16px"><div><h1>Entregas e pagamentos</h1><p class="muted">Cada arquivo entregue, cada aviso do Mercado Pago e cada decisão da IA ficam registrados aqui.</p></div><button class="btn" onclick="UI.deliv=null;render()">Atualizar</button></div>
+  ${fails?`<div class="banner"><span>⚠️ ${fails} arquivo(s) com falha. O sistema tenta de novo sozinho (até 5 vezes).</span>${byOrder.slice(0,3).map(o=>`<button class="btn sm" onclick="api('redeliver',{orderId:'${o}'}).then(r=>{toast('Reenvio: '+r.ok+' ok, '+r.fail+' falha(s)');UI.deliv=null;render()}).catch(e=>toast(e.message))">Reenviar ${o.slice(-6)}</button>`).join('')}</div>`:''}
+  <div class="tabs" style="margin-bottom:14px">${[['d',`Entregas (${d.length})`],['p',`Pagamentos (${p.length})`],['l','Decisões da IA']].map(([k,x])=>`<button class="${t===k?'on':''}" onclick="UI.dvT='${k}';render()">${x}</button>`).join('')}</div>
+  <div class="card pad0"><table>${t==='d'?`<thead><tr><th>Quando</th><th>Pedido</th><th>Arquivo</th><th>Status</th><th>Tentativas</th><th>Erro</th></tr></thead><tbody>${d.map(x=>`<tr><td>${when(x.created_at)}</td><td class="mono">${x.order_id.slice(-8)}</td><td>${esc(x.contents?.name||'—')}</td><td><span class="badge ${stc[x.status]||''}">${x.status}</span></td><td>${x.attempts}</td><td class="small muted">${esc(x.last_error||'')}</td></tr>`).join('')||'<tr><td colspan="6" class="muted" style="padding:20px">Nenhuma entrega ainda.</td></tr>'}</tbody>`
+   :t==='p'?`<thead><tr><th>Quando</th><th>Pedido</th><th>ID Mercado Pago</th><th>Valor</th><th>Status</th></tr></thead><tbody>${p.map(x=>`<tr><td>${when(x.updated_at)}</td><td class="mono">${x.order_id.slice(-8)}</td><td class="mono">${esc(x.mp_payment_id)}</td><td>${brl(x.amount_cents)}</td><td><span class="badge ${x.status==='approved'?'green':x.status==='divergente'?'red':''}">${x.status}</span></td></tr>`).join('')||'<tr><td colspan="5" class="muted" style="padding:20px">Nenhum pagamento ainda.</td></tr>'}</tbody>`
+   :`<thead><tr><th>Quando</th><th>Ação</th><th>Resultado</th><th>Detalhe</th></tr></thead><tbody>${l.map(x=>`<tr><td>${when(x.created_at)}</td><td>${esc(x.action.replace(/_/g,' '))}</td><td><span class="badge ${x.ok?'green':'red'}">${x.ok?'ok':'bloqueado'}</span></td><td class="small mono">${esc(JSON.stringify(x.detail)).slice(0,160)}</td></tr>`).join('')||'<tr><td colspan="4" class="muted" style="padding:20px">Nada registrado ainda.</td></tr>'}</tbody>`}</table></div>`};
 PAGES.galeria=()=>{
   let list=S.media.filter(m=>(UI.galFolder==='all'||(UI.galFolder==='none'?!m.folderId:m.folderId===UI.galFolder))&&(UI.galType==='all'||m.type===UI.galType));
   list.sort(UI.galSort==='name'?(a,b)=>a.name.localeCompare(b.name):UI.galSort==='used'?(a,b)=>b.uses-a.uses:(a,b)=>b.created-a.created);

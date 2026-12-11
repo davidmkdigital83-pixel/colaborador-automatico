@@ -1,4 +1,5 @@
 // Fila do motor — chamada a cada minuto pelo pg_cron (cabeçalho x-cron-secret)
+import { runDeliveries } from "./content.ts";
 import { sb, json, getBot, getAgent, getSession, setSession, send, fill, brl, productButtons, createPix, tgCall, evo, waRaw, mediaUrls, toTelegramHtml, Lead, Bot } from "./engine.ts";
 
 const DAY = 86_400_000;
@@ -20,6 +21,7 @@ export const handler = async (req: Request): Promise<Response> => {
     }
     // 2) assinaturas: aviso de vencimento, expiração e win-back
     await subscriptions(count);
+    await retryDeliveries(count);
     // 3) posts e mailings agendados
     await scheduled(count);
   } catch (e) { console.error("tick", e); }
@@ -217,4 +219,19 @@ async function runMailing(ws: string, id: string, key: string) {
   await sb.from("runs").update({ status: "enviado", sent, failed }).eq("workspace_id", ws).eq("kind", "mailing").eq("ref_id", id).eq("run_key", key);
   await sb.from("mailings").update({ status: "enviado", delivered: sent, recipients: sent + failed }).eq("workspace_id", ws).eq("id", id);
   return true;
+}
+
+// Entregas que falharam (ou travaram) são reenviadas sozinhas, até 5 tentativas, sem duplicar.
+async function retryDeliveries(count: (k: string) => void) {
+  const stuck = new Date(Date.now() - 5 * 60_000).toISOString();
+  await sb.from("deliveries").update({ status: "falhou", last_error: "travou no envio" }).eq("status", "enviando").lt("updated_at", stuck);
+  const { data } = await sb.from("deliveries").select("workspace_id,order_id,lead_id").eq("status", "falhou").lt("attempts", 5)
+    .lt("updated_at", new Date(Date.now() - 2 * 60_000).toISOString()).limit(20);
+  const seen = new Set<string>();
+  for (const d of data || []) {
+    const k = d.workspace_id + d.order_id; if (seen.has(k)) continue; seen.add(k);
+    const { data: lead } = await sb.from("leads").select("*").eq("workspace_id", d.workspace_id).eq("id", d.lead_id).maybeSingle();
+    const bot = lead?.bot_id ? await getBot(lead.bot_id) : null;
+    if (lead && bot) { const r = await runDeliveries(d.workspace_id, d.order_id, bot, lead as Lead); if (r.ok) count("entrega_reenviada"); }
+  }
 }
