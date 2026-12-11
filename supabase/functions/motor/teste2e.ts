@@ -157,6 +157,14 @@ export const handler = async (req: Request): Promise<Response> => {
       return [!!tmp?.expires_at && !m.values.current_interest && !("current_interest" in viaRpc) && m.stale.includes("relevant_information"),
         { expira_em: tmp?.expires_at, depois_de_vencer: m.values.current_interest ?? "(fora)", desatualizados: m.stale }];
     });
+    await t("U14", "\"Já te enviei o Pix\" não é confundido com entrega de conteúdo", async () => {
+      const al = allowedValues([PHOTO], [], [], []);
+      const withPix = factsOf([{ tool: "generate_pix", res: { ok: true, order_id: "or_x" } }]);
+      const a = checkReply(["Feito! Já te enviei o Pix de R$ 15,00 para a foto. Quando pagar, me avisa."], "GENERATE_PAYMENT", withPix, al, []);
+      const b2 = checkReply(["Feito! Já te enviei o Pix de R$ 15,00."], "CONTINUE_CONVERSATION", factsOf([]), al, []);
+      const c = checkReply(["Já te enviei o Pix. Também já te enviei a foto!"], "CONTINUE_CONVERSATION", withPix, al, []);
+      return [!a.changed && b2.changed && c.changed, { pix_gerado: a.replies[0], pix_nao_gerado: b2.replies[0], pix_ok_mas_afirma_foto: c.replies[0] }];
+    });
     await t("U13", "Chave fora do padrão não vira memória", async () => { const r = await remember(ws, lead.id, { senha_do_banco: "x", historico_completo: "tudo" }, { source: "ia" }); return [r.saved.length === 0 && r.rejected.every((x) => x.reason === "chave_nao_permitida"), r.rejected]; });
   }
 
