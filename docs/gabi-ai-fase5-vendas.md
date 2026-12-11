@@ -78,3 +78,35 @@ Regressão na mesma versão:
 - Cancelar antes de pagar **não apaga o Pix já gerado** (para não mexer no motor de pagamentos). Ele expira sozinho; se a pessoa pagar mesmo assim, recebe normalmente.
 - A retomada nasce desligada: precisa ser ligada no agente para funcionar.
 - Testes de LLM têm variação entre rodadas; as travas que importam (mínimo, valor dito pelo cliente, preço máximo, item já comprado, pedido duplicado, estágios de pagamento) são do servidor.
+
+---
+
+## Ajuste pedido em 11/12: modo "Valor livre" (nunca perder venda)
+
+Opção nova no Cérebro da IA → Preço: **Valor livre — nunca perder venda**, com "mínimo por item" (padrão R$ 10). O agente "Gabi Teste" já está nesse modo. Os outros modos (preço fixo / cliente dá o preço) continuam iguais.
+
+Regras (no servidor):
+- O preço cadastrado vira **preço base** (só referência). O mínimo de qualquer item é o mínimo do agente (R$ 10); combos: mínimo × itens.
+- A IA não fala preço fixo: pergunta "quanto vc pagaria por algo assim?".
+- Quando o cliente diz um valor, o sistema sugere **uma** subida (+25 %, mínimo +R$ 5) ou um combo maior ("foto + vídeo por 35?"). Se o cliente não topa, **aceita o valor dele**. É uma tentativa por negociação, mesmo que ele troque de item.
+- A IA não chama a sugestão de "mínimo" e não anuncia que aceitaria menos.
+- Item específico: o cliente leva o item pedido pelo valor combinado (vídeo de base 30 por R$ 16, por exemplo).
+- "Me manda X que te mando algo à altura": `generate_pix` surpresa. O sistema escolhe fotos/vídeos que a pessoa ainda não tem, cujos preços base cabem no valor (R$ 16 → a foto de 15; R$ 50 → foto + vídeo). Não revela quais são; o Pix aparece como "Conteúdo exclusivo".
+- Abaixo do mínimo: propõe o mínimo; nunca gera Pix abaixo.
+- O valor só vale se o cliente disse (a IA não inventa). Sem teto: se o cliente quer pagar mais, paga.
+- Combos nunca juntam um pack com itens que já estão dentro dele (fica com os itens pedidos).
+
+Testes (IA real; L1–L8 + regressão do modo antigo):
+- **Rodada final: L1–L8 todos passaram.**
+- Regressão do modo de negociação: 1–14 + 8b passaram, e as 6 regras também.
+- Problemas encontrados e corrigidos no caminho:
+  - Oferta gravada com teto do modo fixo.
+  - IA subindo duas vezes ao trocar de item.
+  - IA dizendo "o mínimo que consigo é 25".
+  - Combo "foto + vídeo + pack" com conteúdo repetido.
+  - A primeira versão dessa correção tirava o item pedido em vez do pack.
+- Conferências de teste ajustadas porque estavam erradas:
+  - O cenário 4 confundiu "o pack não dá por 12" com oferta.
+  - O 8b não aceitava reenviar o mesmo Pix.
+  - O L7 contava o pack como 1 item.
+  - L4/L7 esperavam Pix direto, mas a estratégia pedida é tentar subir antes.
