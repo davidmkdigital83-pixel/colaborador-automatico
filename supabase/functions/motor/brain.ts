@@ -44,7 +44,8 @@ async function catalogOf(t: Turn): Promise<Item[]> {
     description: c.description, price_cents: priceOf(c).current, min_cents: priceOf(c).minimum, files: c.files }));
   t.catalog = [...inv, ...legacy];
   const r = rulesOf(ai);
-  if (r.free) t.catalog = t.catalog.map((i) => ({ ...i, min_cents: r.freeMin })); // preço cadastrado vira só referência (preço base)
+  // preço cadastrado vira só referência (preço base); mínimo por item = mínimo do agente (pack: por arquivo dentro dele)
+  if (r.free) t.catalog = t.catalog.map((i) => ({ ...i, min_cents: r.freeMin * (i.kind === "PACK" ? Math.max(1, i.files || 1) : 1) }));
   return t.catalog;
 }
 /** retrieve_memory */
@@ -180,7 +181,7 @@ async function dropOverlappingPacks(t: Turn, list: Item[]) {
 }
 async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules: Rules) {
   const ws = t.lead.workspace_id;
-  const base = list.reduce((a, i) => a + i.price_cents, 0), floor = rules.freeMin * list.length;
+  const base = list.reduce((a, i) => a + i.price_cents, 0), floor = list.reduce((a, i) => a + i.min_cents, 0);
   const names = list.map((i) => i.name), key = keyOf(ids);
   let offered = args.offered_reais == null ? null : Math.round(Number(args.offered_reais) * 100);
   if (offered != null && !customerNumbers(t).has(offered)) offered = null; // a IA não inventa a proposta do cliente
@@ -232,7 +233,7 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
   let bundle: any;
   if (extras.length) {
     const items = [...list, ...extras];
-    const price = Math.max(up5(items.reduce((a, i) => a + i.price_cents, 0) * 0.65), raise + 1000, rules.freeMin * items.length);
+    const price = Math.max(up5(items.reduce((a, i) => a + i.price_cents, 0) * 0.65), raise + 1000, items.reduce((a, i) => a + i.min_cents, 0));
     t.s.free.suggested[keyOf(items.map((i) => i.id))] = price;
     bundle = { item_ids: items.map((i) => i.id), includes: `${items.filter((i) => i.kind === "PHOTO").length} foto(s) + ${items.filter((i) => i.kind === "VIDEO").length} vídeo(s)`, price: brl(price), price_reais: price / 100 };
   }
@@ -249,13 +250,10 @@ async function freeSurprisePix(t: Turn, args: any) {
   const approved = said.has(amount) || (t.s.lastOffer?.surprise && t.s.lastOffer.amount === amount);
   if (!approved) return { ok: false, error: "valor_nao_aprovado", hint: "use o valor que a pessoa disse" };
   if (t.dry) { t.s.dryCharge = { items: ["surpresa"], amount: amount / 100 }; return { ok: true, simulated: true, amount: brl(amount) }; }
-  // já existe Pix surpresa pendente desse valor → reenvia (sem nova cobrança)
-  const { data: pend } = await sb.from("offers").select("order_id").eq("workspace_id", ws).eq("lead_id", t.lead.id).eq("offer_type", "SURPRISE").eq("offer_status", "ACCEPTED")
-    .eq("offered_value", amount).not("order_id", "is", null).order("created_at", { ascending: false }).limit(1);
-  if (pend?.[0]) {
-    const { data: o } = await sb.from("orders").select("id,status,pix_code").eq("workspace_id", ws).eq("id", pend[0].order_id).maybeSingle();
-    if (o?.status === "pendente") { t.queue.push({ text: `Pix copia e cola 👇\n\n${o.pix_code}` }); return { ok: true, existing_order: true, order_id: o.id, amount: brl(amount), pix_sent_after_your_message: true }; }
-  }
+  // já existe PIX pendente desse cliente com esse valor → reenvia o mesmo (sem nova cobrança)
+  const { data: o } = await sb.from("orders").select("id,pix_code,amount_cents,bump_cents").eq("workspace_id", ws).eq("lead_id", t.lead.id).eq("status", "pendente")
+    .order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (o && o.amount_cents + (o.bump_cents || 0) === amount) { t.queue.push({ text: `Pix copia e cola 👇\n\n${o.pix_code}` }); return { ok: true, existing_order: true, order_id: o.id, amount: brl(amount), pix_sent_after_your_message: true, hint: "já havia um PIX desse valor aguardando pagamento; reenviei o mesmo" }; }
   const mem = await retrieveMemory(ws, t.lead.id);
   const sel = await surpriseSelection(ws, t.lead.id, await catalogOf(t), amount, [args.query, mem.preferences, mem.interests].filter(Boolean).join(" "));
   if (!sel.items.length) return { ok: false, error: "sem_conteudo_disponivel", hint: "a pessoa já tem tudo; não cobre" };
@@ -550,7 +548,10 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       // a oferta precisa existir e ter esse valor (preço cheio é aceito direto; no valor livre, o valor que o cliente disse também)
       let of = t.dry ? null : await openOffer(ws, t.lead.id, ids);
       const approvedBySession = t.s.lastOffer && keyOf(t.s.lastOffer.items) === keyOf(ids) && t.s.lastOffer.amount === amt;
-      const saidByCustomer = free && customerNumbers(t).has(amt);
+      // valor livre: o valor dito pelo cliente vale direto só se não for desconto sobre o preço base desses itens;
+      // abaixo do base, precisa de oferta negociada para ESTES itens (evita trocar o item pedido por um pack, por exemplo)
+      const baseSum = list.reduce((a, i) => a + i.price_cents, 0);
+      const saidByCustomer = free && customerNumbers(t).has(amt) && amt >= baseSum;
       if (amt !== listPrice && !(of && of.offered_value === amt) && !saidByCustomer && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: free ? "use um valor que a pessoa disse ou que você propôs pelo calculate_offer" : "valide o valor com calculate_offer antes" };
       if (t.dry) { t.s.dryCharge = { items: ids, amount: amt / 100 }; return { ok: true, simulated: true, order_id: "teste", amount: brl(amt) }; }
       if (!of) of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, list, listPrice, amt, "ACCEPTED", rules, { type: bundle ? "BUNDLE" : undefined });
