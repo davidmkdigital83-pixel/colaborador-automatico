@@ -19,7 +19,8 @@ export const handler = async (req: Request): Promise<Response> => {
     // registra cada aviso (um registro por pagamento do Mercado Pago, status sempre atualizado)
     const { data: o0 } = await sb.from("orders").select("id").eq("workspace_id", ws).eq("id", orderId).maybeSingle();
     if (o0) await sb.from("payments").upsert({ workspace_id: ws, order_id: orderId, provider: "mercadopago", mp_payment_id: String(p.id),
-      amount_cents: Math.round(Number(p.transaction_amount || 0) * 100), status: p.status || "desconhecido", status_detail: p.status_detail || null, updated_at: new Date().toISOString() }, { onConflict: "provider,mp_payment_id" });
+      amount_cents: Math.round(Number(p.transaction_amount || 0) * 100), status: p.status || "desconhecido", status_detail: p.status_detail || null,
+      transaction_reference: orderId, confirmed_at: p.status === "approved" ? (p.date_approved || new Date().toISOString()) : null, updated_at: new Date().toISOString() }, { onConflict: "provider,mp_payment_id" });
     if (p.status === "approved") {
       // confere pedido, referência e valor antes de liberar qualquer coisa
       const { data: o } = await sb.from("orders").select("id,amount_cents,bump_cents,payment_id,status").eq("workspace_id", ws).eq("id", orderId).maybeSingle();

@@ -89,19 +89,22 @@ export async function prepareDeliveries(ws: string, orderId: string, leadId: str
   return n;
 }
 
-async function deliverOne(bot: Bot, lead: Lead, c: Content) {
+async function deliverOne(bot: Bot, lead: Lead, c: Content, deliveryId: string): Promise<string | null> {
   const url = await signedUrl(c.storage_path!);
   const t = mediaType(c);
   if (bot.platform === "telegram") {
     const method = t === "video" ? "sendVideo" : "sendPhoto";
     const r = await tgCall(bot, method, { chat_id: lead.chat_id, [t === "video" ? "video" : "photo"]: url, protect_content: true });
     if (!r?.ok) throw new Error("Telegram: " + (r?.description || "falhou"));
+    return r.result?.message_id ? `tg:${lead.chat_id}:${r.result.message_id}` : null;
   } else if (bot.instance === "ext") {
-    const { error } = await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: lead.chat_id, payload: { media: [{ url, type: t }], presence: "nenhum" } });
+    const { error } = await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: lead.chat_id, payload: { media: [{ url, type: t }], presence: "nenhum", deliveryId } });
     if (error) throw new Error("fila: " + error.message);
+    return null; // o id da mensagem chega quando a extensão confirma o envio
   } else {
     const r = await evo(bot.workspace_id, `/message/sendMedia/${bot.instance}`, { number: lead.chat_id.replace(/@.*/, ""), mediatype: t === "video" ? "video" : "image", media: url });
     if (r?.error || r?.status >= 400) throw new Error("Evolution: " + JSON.stringify(r).slice(0, 150));
+    return r?.key?.id || null;
   }
 }
 
@@ -118,8 +121,8 @@ export async function runDeliveries(ws: string, orderId: string, bot: Bot, lead:
     try {
       const c = await getContentDetails(ws, d.content_id);
       if (!c?.storage_path) throw new Error("arquivo não encontrado");
-      await deliverOne(bot, lead, c);
-      await sb.from("deliveries").update({ status: "enviado", sent_at: new Date().toISOString(), last_error: null, updated_at: new Date().toISOString() }).eq("id", d.id);
+      const extId = await deliverOne(bot, lead, c, d.id);
+      await sb.from("deliveries").update({ status: "enviado", sent_at: new Date().toISOString(), last_error: null, external_message_id: extId, updated_at: new Date().toISOString() }).eq("id", d.id);
       await logMsg(lead, "bot", `📎 ${c.name}`);
       ok++;
     } catch (e) {
@@ -137,12 +140,11 @@ export async function agentLog(ws: string, leadId: string | null, agentId: strin
 
 // ---------------------------------------------------------------- memória (get_customer_memory / save_customer_memory)
 export async function getMemory(ws: string, leadId: string) {
-  const { data } = await sb.from("customer_memory").select("key,value").eq("workspace_id", ws).eq("lead_id", leadId);
-  return Object.fromEntries((data || []).map((r) => [r.key, r.value])) as Record<string, string>;
+  const { data } = await sb.rpc("get_customer_memory", { p_ws: ws, p_customer: leadId });
+  return (data || {}) as Record<string, string>;
 }
 export async function saveMemory(ws: string, leadId: string, mem: Record<string, unknown>) {
-  const rows = Object.entries(mem || {}).filter(([k, v]) => /^[a-z_]{1,40}$/.test(k) && v && String(v).trim())
-    .map(([k, v]) => ({ workspace_id: ws, lead_id: leadId, key: k, value: String(v).slice(0, 300), updated_at: new Date().toISOString() }));
-  if (rows.length) await sb.from("customer_memory").upsert(rows);
-  return rows.length;
+  const { data, error } = await sb.rpc("save_customer_memory", { p_ws: ws, p_customer: leadId, p_data: mem || {} });
+  if (error) console.error("memoria", error.message);
+  return Number(data || 0);
 }

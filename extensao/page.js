@@ -35,7 +35,7 @@
         if (fromMe) { if (text && !isMine(chat, text)) out('mine', { chat, text }); return; }
         if (!text) text = PLACEHOLDER[msg.type] || '';
         if (!text) return;
-        out('msg', { from: chat, name: msg.notifyName || msg.senderObj?.pushname || msg.senderObj?.name || '', text, type: msg.type });
+        out('msg', { from: chat, name: msg.notifyName || msg.senderObj?.pushname || msg.senderObj?.name || '', text, type: msg.type, msgId: wid(msg.id) });
       } catch (e) { out('log', 'evento: ' + e.message); }
     });
     hello();
@@ -74,17 +74,20 @@
           await WPP.chat.sendFileMessage(chat, 'data:image/png;base64,' + p.photoBase64, { type: 'image', caption: p.caption || undefined, createChat: true });
           await sleep(1200);
         }
+        let sentId = null;
         for (const m of p.media || []) {
-          if (!m.dataUrl) continue;
+          if (!m.dataUrl) throw new Error('arquivo não baixado');
           mark(chat, '');
-          await WPP.chat.sendFileMessage(chat, m.dataUrl, { type: 'auto-detect', createChat: true });
+          const r = await WPP.chat.sendFileMessage(chat, m.dataUrl, { type: 'auto-detect', createChat: true });
+          sentId = wid(r?.id) || sentId;
           await sleep(1200);
         }
         if (p.text) {
           mark(chat, p.text);
-          await WPP.chat.sendTextMessage(chat, p.text, { createChat: true });
+          const r = await WPP.chat.sendTextMessage(chat, p.text, { createChat: true });
+          sentId = wid(r?.id) || sentId;
         }
-        results.push({ id: it.id, ok: true });
+        results.push({ id: it.id, ok: true, msgId: sentId });
       } catch (e) { results.push({ id: it.id, ok: false, error: String(e?.message || e) }); }
       await sleep(700 + Math.random() * 900);
     }

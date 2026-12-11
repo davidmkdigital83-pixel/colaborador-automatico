@@ -24,8 +24,9 @@ export const handler = async (req: Request): Promise<Response> => {
       const { data: known } = await sb.from("leads").select("id").eq("workspace_id", bot.workspace_id).eq("bot_id", bot.id).eq("chat_id", jid).maybeSingle();
       const ref = (text.match(/trk_[a-z0-9]+/i) || [])[0];
       const lead = await upsertLead(bot, jid, d.pushName || jid.replace(/@.*/, ""), undefined, ref);
-      if (!known) { await logMsg(lead, "lead", text || "(início)"); await onStart(bot, lead, text); }
-      else if (text) await inbound(bot, lead, text);
+      const extId = d.key?.id ? `wa:${d.key.id}` : null;
+      if (!known) { if (await logMsg(lead, "lead", text || "(início)", extId) !== "dup") await onStart(bot, lead, text); }
+      else if (text) await inbound(bot, lead, text, extId);
     }
   } catch (e) { console.error("whatsapp webhook", e); }
   return json({ ok: true });

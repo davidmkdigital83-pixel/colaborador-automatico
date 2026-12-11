@@ -45,8 +45,9 @@ export const handler = async (req: Request): Promise<Response> => {
         if (!known && kw && !text.toLowerCase().includes(kw)) return json({ ok: true, ignored: true, out: [] });
         const ref = (text.match(/trk_[a-z0-9]+/i) || [])[0];
         const lead = await upsertLead(bot, from, String(b.name || "") || from.replace(/@.*/, ""), undefined, ref);
-        if (!known) { await logMsg(lead, "lead", text || "(início)"); await onStart(bot, lead, text); }
-        else if (text) await inbound(bot, lead, text);
+        const extId = b.msgId ? `wa:${String(b.msgId).slice(0, 120)}` : null;
+        if (!known) { if (await logMsg(lead, "lead", text || "(início)", extId, b.type || "text") !== "dup") await onStart(bot, lead, text); }
+        else if (text) await inbound(bot, lead, text, extId, b.type || "text");
         await sb.from("bots").update({ last_seen: now, status: "ativo" }).eq("id", bot.id);
         return json({ ok: true, out: await claim(bot) });
       }
@@ -65,6 +66,10 @@ export const handler = async (req: Request): Promise<Response> => {
       }
       case "ack": {
         for (const r of (Array.isArray(b.results) ? b.results : []).slice(0, 50)) {
+          if (r.ok && r.msgId) { // arquivo de uma entrega: guarda o id da mensagem do WhatsApp
+            const { data: ob } = await sb.from("wa_outbox").select("payload").eq("id", r.id).eq("bot_id", bot.id).maybeSingle();
+            if (ob?.payload?.deliveryId) await sb.from("deliveries").update({ external_message_id: `wa:${String(r.msgId).slice(0, 120)}` }).eq("id", ob.payload.deliveryId);
+          }
           await sb.from("wa_outbox").update(r.ok ? { status: "enviado", error: null, sent_at: now } : { status: "erro", error: String(r.error || "falha").slice(0, 300) })
             .eq("id", r.id).eq("bot_id", bot.id);
         }

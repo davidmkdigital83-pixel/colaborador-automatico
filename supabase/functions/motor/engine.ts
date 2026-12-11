@@ -187,9 +187,14 @@ export async function conversation(lead: Lead) {
     { onConflict: "workspace_id,lead_id" }).select().single();
   return data;
 }
-export async function logMsg(lead: Lead, author: string, text: string) {
+export async function logMsg(lead: Lead, author: string, text: string, extId?: string | null, type = "text") {
   const c = await conversation(lead);
-  if (c) await sb.from("messages").insert({ workspace_id: lead.workspace_id, conversation_id: c.id, author, text: text.slice(0, 4000) });
+  if (c) {
+    const { error } = await sb.from("messages").insert({ workspace_id: lead.workspace_id, conversation_id: c.id, author, text: text.slice(0, 4000),
+      external_message_id: extId || null, message_type: type });
+    if (error?.code === "23505") return "dup" as const; // webhook repetido: mensagem já registrada
+    await sb.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", c.id);
+  }
   return c;
 }
 
@@ -353,7 +358,8 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
   s.lastOrder = orderId; await setSession(lead, s);
   // itens do pedido (preço acordado por item) e registro da cobrança
   if (c && list.length) await saveOrderItems(lead.workspace_id, orderId, list.map((p: any) => ({ id: p.id, name: p.name, kind: p.kind, price_cents: p.price_cents })), total);
-  await sb.from("payments").insert({ workspace_id: lead.workspace_id, order_id: orderId, mp_payment_id: String(pay.id), amount_cents: total, status: pay.status || "pending", status_detail: pay.status_detail || null });
+  await sb.from("payments").insert({ workspace_id: lead.workspace_id, order_id: orderId, mp_payment_id: String(pay.id), amount_cents: total, status: pay.status || "pending",
+    status_detail: pay.status_detail || null, transaction_reference: orderId, pix_copy_paste: td.qr_code, expiration_date: pay.date_of_expiration || new Date(Date.now() + 24 * HOUR).toISOString() });
   const resumo = `Seu pedido: **${desc}**\nTotal: **${brl(total)}**${c && listTotal > total ? ` (de ~${brl(listTotal)}~)` : ""}\n\nPague com o Pix abaixo. Assim que o pagamento cair, a confirmação chega aqui ✅`;
   await send(bot, lead, { photoBase64: td.qr_code_base64, caption: resumo });
   await send(bot, lead, { text: `Pix copia e cola 👇\n\n${td.qr_code}` });
@@ -543,6 +549,7 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
   }
   const disc = Math.max(0, Math.min(maxDisc, Number(out.discount || 0)));
   if (disc > (s.discount || 0)) s.discount = disc;
+  if (out.stage && out.stage !== s.stage) await sb.from("conversations").update({ current_stage: String(out.stage).slice(0, 40) }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
   s.stage = out.stage || s.stage;
   s.hist.push({ role: "assistant", content: replies.join("\n") });
   await setSession(lead, s);
@@ -613,9 +620,10 @@ async function reopenOnPayment(ws: string, orderId: string) {
 // Várias pessoas ao mesmo tempo: cada contato tem sua própria fila. Se a pessoa manda 3 mensagens seguidas,
 // o agente espera ela terminar, lê tudo junto e responde uma vez (sem respostas cruzadas ou duplicadas).
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-export async function inbound(bot: Bot, lead: Lead, text: string) {
-  if ((lead as any).blocked) { await logMsg(lead, "lead", text); return; } // contato bloqueado: registra e não responde
-  await logMsg(lead, "lead", text);
+export async function inbound(bot: Bot, lead: Lead, text: string, extId?: string | null, type = "text") {
+  const logged = await logMsg(lead, "lead", text, extId, type);
+  if (logged === "dup") return; // mesma mensagem entregue duas vezes pelo canal: ignora
+  if ((lead as any).blocked) return; // contato bloqueado: registra e não responde
   await sb.from("lead_inbox").insert({ workspace_id: lead.workspace_id, lead_id: lead.id, text });
   const pending = async () => (await sb.from("lead_inbox").select("id", { count: "exact", head: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false)).count || 0;
   const started = Date.now();

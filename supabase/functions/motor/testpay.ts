@@ -29,6 +29,7 @@ export const handler = async (req: Request): Promise<Response> => {
     await sb.from("orders").update({ status: "divergente" }).eq("workspace_id", b.ws).eq("id", o.id).neq("status", "pago");
     return json({ ok: true, result: "divergente" });
   }
+  await sb.from("payments").update({ status: "approved", confirmed_at: new Date().toISOString() }).eq("provider", "mercadopago").eq("mp_payment_id", String(o.payment_id));
   if (b.scenario === "approve_twice") await Promise.all([fulfill(b.ws, o.id), fulfill(b.ws, o.id)]);
   else await fulfill(b.ws, o.id);
   const { data: d } = await sb.from("deliveries").select("status").eq("workspace_id", b.ws).eq("order_id", o.id);

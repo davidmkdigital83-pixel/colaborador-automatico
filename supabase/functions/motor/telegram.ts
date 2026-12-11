@@ -35,10 +35,10 @@ export const handler = async (req: Request): Promise<Response> => {
       const text: string = m.text || m.caption || "";
       const payload = text.startsWith("/start") ? text.split(" ")[1] : undefined;
       const lead = await upsertLead(bot, String(m.chat.id), [from.first_name, from.last_name].filter(Boolean).join(" "), from.username, payload);
+      const extId = `tg:${m.chat.id}:${m.message_id}`;
       if (text.startsWith("/start")) {
-        await logMsg(lead, "lead", "/start");
-        await onStart(bot, lead);
-      } else if (text) await inbound(bot, lead, text);
+        if (await logMsg(lead, "lead", "/start", extId) !== "dup") await onStart(bot, lead);
+      } else if (text) await inbound(bot, lead, text, extId);
     }
   } catch (e) { console.error("telegram webhook", e); }
   return json({ ok: true }); // sempre 200 para o Telegram não reenviar
