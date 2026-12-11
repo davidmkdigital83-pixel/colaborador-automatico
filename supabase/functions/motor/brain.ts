@@ -978,6 +978,14 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     replies = chk.replies;
   }
   if (!replies.length) replies = ["Só um instante que já te respondo 🙏"];
+  // cliente conhecido voltando: a primeira resposta usa o nome (continuidade garantida pelo servidor, não só pelo modelo)
+  const memName = (ctx.long_term_memory as any)?.nome;
+  const known = ctx.greeting_hint && memName && (ctx.returning_after_hours || 0) >= 6 ? String(memName).split(" ")[0] : "";
+  if (known && final && !new RegExp(`\\b${known.replace(/[.*+?^${}()|[\]\\]/g, "")}\\b`, "i").test(replies.join(" "))) {
+    const g = /^(oi+e?|ol[aá]|opa|eai|e a[ií])\b[!,.]?\s*/i;
+    replies[0] = g.test(replies[0]) ? replies[0].replace(g, (m) => `${m.replace(/[!,.\s]+$/, "")}, ${known}! `) : `Oi, ${known}! ${replies[0]}`;
+    replies[0] = replies[0].replace(`${known}! `, (m) => m).replace(new RegExp(`(${known}! )([a-zà-ÿ])`), (_x, a, c) => a + c.toUpperCase());
+  }
   if (t.raisedThisTurn) {
     const leak = /(se n[aã]o (rolar|der|topar|puder|quiser)|sen[aã]o[, ]|caso n[aã]o)[^.?!]*(fech|aceit|fica|vejo|consigo|manda|pelo seu|nos? \d+)|aceito (os|o|seus?) |fecha(mos)? (nos|no|em|por) \d+ mesmo|pelo seu valor mesmo/i;
     const cleaned = replies.map((r) => r.split(/(?<=[.!?])\s+/).filter((x) => !leak.test(x)).join(" ").trim()).filter(Boolean);

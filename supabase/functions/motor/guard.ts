@@ -67,7 +67,7 @@ export function allowedValues(catalog: { price_cents: number; min_cents?: number
 
 const PAY_CLAIM = /(pagamento (foi |j[aá] (foi )?|t[aá] )?(confirmado|aprovado|identificado)|j[aá] caiu|caiu aqui|recebi (o )?seu pagamento|seu pix (caiu|foi aprovado))/i;
 const SENT_CLAIM = /(prontinho!? seu conte[uú]do foi enviado|j[aá] te (enviei|mandei)|(enviei|mandei|liberei) (as|os|a|o|seu|sua|tudo)\b|(conte[uú]do|arquivo|foto|v[ií]deo|pack)s? (j[aá] )?(foi|foram) (enviad|liberad))/i;
-const PIX_CLAIM = /((gerei|criei) (o |seu |um )?pix|aqui est[aá] (o |seu )?pix|segue (o |seu )?pix)/i;
+const PIX_CLAIM = /((gerei|criei) (o |seu |um )?pix|aqui est[aá] (o seu |o |seu )?pix|segue (o seu |o |seu )?pix)/i;
 
 /** Depois do modelo, antes do WhatsApp: remove afirmações sem prova e valores inventados. */
 export function checkReply(replies: string[], action: string, facts: ReturnType<typeof factsOf>, allowed: Set<number>, blocked: Blocked[]) {

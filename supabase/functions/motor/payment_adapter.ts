@@ -161,13 +161,29 @@ export async function createPayment(c: { bot: Bot; lead: Lead; agent: any; produ
   if (Date.parse(of.expiration_date) < Date.now()) return { ok: false as const, error: "oferta_vencida" };
   if (!Number.isInteger(c.amount) || c.amount <= 0 || of.offered_value !== c.amount) return { ok: false as const, error: "valor_diferente_do_aceito" };
   if (key(of.content_ids) !== key(c.items.map((i) => i.id))) return { ok: false as const, error: "itens_diferentes_do_aceito" };
+  // reserva atômica da oferta: só um processo gera a cobrança; os demais esperam e recebem a mesma (Fase 8)
+  const nowIso = new Date().toISOString();
+  const { data: got } = await sb.from("offers").update({ charge_lock_until: new Date(Date.now() + 60_000).toISOString() }).eq("id", c.offerId).is("order_id", null)
+    .or(`charge_lock_until.is.null,charge_lock_until.lt.${nowIso}`).select("id");
+  if (!got?.length) {
+    for (let i = 0; i < 12; i++) {
+      await new Promise((res) => setTimeout(res, 800));
+      const { data: o2 } = await sb.from("offers").select("order_id").eq("id", c.offerId).maybeSingle();
+      if (o2?.order_id) { const det = await getPaymentDetails(ws, c.lead.id, o2.order_id); if (det.ok) return { ok: true as const, payment: det.payment, existing: true }; }
+    }
+    return { ok: false as const, error: "cobranca_em_andamento" };
+  }
   c.s.pending = { custom: { items: c.items.map((i) => i.id), amount: c.amount, description: c.description, resolved: c.items }, bumps: [], idx: 99, via: "chat" };
-  const r = await createPix(c.bot, c.lead, c.agent, c.products, c.s, { queue: c.queue });
+  let r: any;
+  try {
+    r = await createPix(c.bot, c.lead, c.agent, c.products, c.s, { queue: c.queue });
+    if (r?.orderId && !r.error) await sb.from("offers").update({ order_id: r.orderId }).eq("id", c.offerId); // antes de soltar a reserva
+  }
+  finally { await sb.from("offers").update({ charge_lock_until: null }).eq("id", c.offerId); }
   if (r.error || !r.orderId) {
     await logEvent({ workspace_id: ws, source: c.source || "create", ok: false, amount_cents: c.amount, detail: { erro: r.error || "sem_pedido", oferta: c.offerId } });
     return { ok: false as const, error: r.error || "falha_ao_gerar" };
   }
-  await sb.from("offers").update({ order_id: r.orderId }).eq("id", c.offerId);
   const det = await getPaymentDetails(ws, c.lead.id, r.orderId);
   // homologação: cobrança de teste ganha um registro no gateway simulado (nada vai ao Mercado Pago)
   if (det.ok && isTestPayment(det.payment.payment_id))
