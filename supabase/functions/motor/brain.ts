@@ -89,6 +89,8 @@ export async function getContext(t: Turn) {
     previews_sent: (t.s.sent || []).length,
     commercial_memory: commercial,
     customer_budget_this_message: t.budget ? brl(t.budget) : undefined,
+    greeting_hint: (mem.nome || (!/^\d+$/.test(t.lead.name || "") && t.lead.name !== "Cliente" ? t.lead.name : null)) && (t.s.hist || []).length <= 1
+      ? `conversa recomeçando com cliente conhecido: cumprimente pelo nome (${mem.nome || t.lead.name})` : undefined,
     returning_after_hours: t.s.lastTurnAt ? Math.round((Date.now() - t.s.lastTurnAt) / 3_600_000) || undefined : undefined,
     catalog_summary: { photos: cat.filter((c) => c.kind === "PHOTO").length, videos: cat.filter((c) => c.kind === "VIDEO").length,
       packs: cat.filter((c) => c.kind === "PACK").length, other: cat.filter((c) => !["PHOTO", "VIDEO", "PACK"].includes(c.kind)).length },
