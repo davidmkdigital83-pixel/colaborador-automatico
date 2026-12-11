@@ -122,9 +122,10 @@ Todos rodando contra o banco e a função publicados, com pagamento de homologa�
 | 17 | Reinicialização no meio | ✅ antes da fila → reenviado 1×; depois da fila → não reenvia |
 | 18 | Valor divergente | ✅ não entrega; mesmo marcado “pago” à mão continua bloqueado |
 
-Resultado: **18/18** (duas execuções). Regressão: Pagamentos 18/18, Conteúdo 15/15, Vendas (unitários 6/6, cenários e valor livre), Cérebro — ver relatório na conversa. Extensão: 3/3 (teste local).
+Resultado: **18/18** em três execuções. Regressão na mesma versão publicada: Pagamentos 18/18, Conteúdo 15/15, Vendas 15/15 + unitários 6/6, Valor livre 8/8, Cérebro da IA 16/16. Extensão: 3/3 (teste local).
 
 ## 11. Problemas encontrados
+- **Regressão pega pelos testes**: ao reescrever as ferramentas de entrega, as ferramentas de memória do cliente (`get_customer_memory`/`save_customer_memory`) foram removidas por engano; a IA parou de salvar o nome. Corrigido e confirmado (3/3).
 - **Envio “falso”**: o código antigo marcava “enviado” assim que o arquivo entrava na fila da extensão. Havia 1.802 itens na fila do bot de teste que nunca saíram. Agora isso é ACCEPTED, e só vira SENT com a confirmação.
 - **Reenvio às cegas**: a rotina antiga do tick marcava itens sem confirmação como falha e reenviava (risco de duplicar). Removida.
 - O “Vídeo Praia” do catálogo de demonstração é um PNG — o motor recusa corretamente com `formato_nao_suportado`.
