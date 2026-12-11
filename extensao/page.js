@@ -46,9 +46,11 @@
   let queue = Promise.resolve();
   function enqueue(items) { queue = queue.then(() => sendItems(items)).catch((e) => out('log', 'fila: ' + e.message)); }
 
-  async function typing(chat, text) {
+  async function typing(chat, text, presence) {
     const ms = Math.min(6000, 900 + String(text || '').length * 35);
-    try { await WPP.chat.markIsComposing(chat, ms); } catch (e) {}
+    if (presence !== 'nenhum') {
+      try { presence === 'gravando' ? await WPP.chat.markIsRecording(chat, ms) : await WPP.chat.markIsComposing(chat, ms); } catch (e) {}
+    }
     await sleep(ms);
   }
 
@@ -66,7 +68,7 @@
           p.text = String(p.text || '{link}').replace('{link}', 'https://chat.whatsapp.com/' + code);
         }
         try { await WPP.chat.markIsRead(chat); } catch (e) {}
-        if (p.text && !p.photoBase64) { await typing(chat, p.text); }
+        if (p.text && !p.photoBase64) { await typing(chat, p.text, p.presence); }
         if (p.photoBase64) {
           mark(chat, p.caption || '');
           await WPP.chat.sendFileMessage(chat, 'data:image/png;base64,' + p.photoBase64, { type: 'image', caption: p.caption || undefined, createChat: true });

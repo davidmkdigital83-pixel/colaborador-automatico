@@ -24,7 +24,7 @@ const PERIOD_DAYS: Record<string, number> = { week: 7, month: 30, quarter: 90, y
 
 // ---------------------------------------------------------------- tipos
 export type Btn = { label: string; data?: string; url?: string };
-export type Out = { text?: string; buttons?: Btn[]; media?: { url: string; type: string }[]; photoBase64?: string; caption?: string };
+export type Out = { presence?: string; text?: string; buttons?: Btn[]; media?: { url: string; type: string }[]; photoBase64?: string; caption?: string };
 export type Bot = { id: string; workspace_id: string; agent_id: string; platform: "telegram" | "whatsapp"; username?: string; instance?: string; token?: string; webhook_secret?: string };
 export type Lead = { id: string; workspace_id: string; agent_id: string; name: string; chat_id: string; bot_id: string; platform: string; source?: string; link_id?: string };
 
@@ -136,7 +136,7 @@ async function waText(out: Out, lead?: Lead) {
 async function extSend(bot: Bot, chat: string, out: Out, lead?: Lead) {
   const text = await waText(out, lead);
   await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: chat,
-    payload: { text, media: out.media || [], photoBase64: out.photoBase64 || null, caption: out.caption ? toWhatsApp(out.caption) : null } });
+    payload: { text, media: out.media || [], photoBase64: out.photoBase64 || null, caption: out.caption ? toWhatsApp(out.caption) : null, presence: (out as any).presence || "digitando" } });
 }
 async function waSend(bot: Bot, chat: string, out: Out, lead?: Lead) {
   if (bot.instance === "ext") return extSend(bot, chat, out, lead);
@@ -156,10 +156,25 @@ export async function waRaw(bot: Bot, chat: string, text: string) {
 }
 
 // ---------------------------------------------------------------- envio genérico + registro da conversa
+const presenceCache = new Map<string, { v: string; at: number }>();
+async function presenceFor(bot: Bot) {
+  const c = presenceCache.get(bot.id);
+  if (c && Date.now() - c.at < 60_000) return c.v;
+  const { data } = await sb.from("agents").select("ai").eq("workspace_id", bot.workspace_id).eq("id", bot.agent_id || "").maybeSingle();
+  const v = data?.ai?.presence || "digitando";
+  presenceCache.set(bot.id, { v, at: Date.now() });
+  return v;
+}
 export async function send(bot: Bot, lead: Lead, out: Out, author: "bot" | "humano" = "bot") {
   try {
-    if (bot.platform === "telegram") await tgSend(bot, lead.chat_id, out);
-    else await waSend(bot, lead.chat_id, out, lead);
+    const presence = author === "bot" && (out.text || out.caption) ? await presenceFor(bot) : "nenhum";
+    if (bot.platform === "telegram") {
+      if (presence !== "nenhum") { // mostra "digitando…" ou "gravando áudio…" pelo tempo de uma pessoa
+        await tg(bot, "sendChatAction", { chat_id: lead.chat_id, action: presence === "gravando" ? "record_voice" : "typing" });
+        await new Promise((r) => setTimeout(r, Math.min(4500, 700 + String(out.text || out.caption || "").length * 28)));
+      }
+      await tgSend(bot, lead.chat_id, out);
+    } else await waSend(bot, lead.chat_id, { ...out, presence } as Out, lead);
   } catch (e) { console.error("send", e); }
   const txt = [out.caption, out.text, ...(out.buttons || []).map((b) => `[${b.label}]`)].filter(Boolean).join("\n");
   if (txt) await logMsg(lead, author, txt);
@@ -342,6 +357,7 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
 
 // ---------------------------------------------------------------- pagamento aprovado
 export async function fulfill(ws: string, orderId: string) {
+  await reopenOnPayment(ws, orderId);
   const { data: order } = await sb.from("orders").select("*").eq("workspace_id", ws).eq("id", orderId).maybeSingle();
   if (!order || order.status === "pago") return;
   const { data: leadRow } = await sb.from("leads").select("*").eq("workspace_id", ws).eq("id", order.lead_id).maybeSingle();
@@ -417,6 +433,12 @@ export async function leadContext(lead: Lead) {
   if (!ctx.length) ctx.push("Ainda não comprou nada.");
   return ctx;
 }
+export function floorFor(ai: any, p: any) {
+  const min = Number(ai?.minPrices?.[p.id] || 0);
+  if (min > 0) return Math.min(p.price_cents, Math.round(min * 100));
+  const maxDisc = ai?.negStyle === "nunca" ? 0 : Number(ai?.maxDiscount || 0);
+  return Math.ceil(p.price_cents * (1 - maxDisc / 100));
+}
 export async function onAiText(bot: Bot, lead: Lead, text: string) {
   const { agent, products } = await getAgent(bot.workspace_id, bot.agent_id);
   const sec = await secrets(lead.workspace_id);
@@ -426,10 +448,28 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
     return send(bot, lead, { text: "Recebi sua mensagem! Já já um atendente te responde 🙂", buttons: productButtons(products) });
   }
   const s = await getSession(lead);
-  s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-20);
+  // economia: se a pessoa enrola, a IA para de responder (o pagamento reabre a conversa)
+  const maxTurns = Number(ai.maxTurns ?? 25), maxAfterPix = Number(ai.maxAfterPix ?? 4);
+  s.turns = (s.turns || 0) + 1;
+  let pixPending = false;
+  if (s.lastOrder) { const { data: o } = await sb.from("orders").select("status").eq("workspace_id", lead.workspace_id).eq("id", s.lastOrder).maybeSingle(); pixPending = o?.status === "pendente"; }
+  s.afterPix = pixPending ? (s.afterPix || 0) + 1 : 0;
+  const stop = (maxAfterPix > 0 && s.afterPix > maxAfterPix) || (maxTurns > 0 && s.turns > maxTurns);
+  if (stop) {
+    await setSession(lead, s);
+    await sb.from("conversations").update({ handler: "encerrado" }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+    await logMsg(lead, "sistema", pixPending ? "IA parou de responder: Pix gerado e a pessoa seguiu conversando sem pagar." : "IA parou de responder: limite de mensagens sem compra.");
+    const bye = (ai.stopText || "").trim() || (pixPending ? "Fico no aguardo do seu pagamento 😉 Assim que cair, te libero na hora." : "Quando decidir, é só me chamar por aqui 😉");
+    return send(bot, lead, { text: fill(bye, lead) });
+  }
+  s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-16);
   const allowed = products.filter((p) => (p.kind === "plan" ? (ai.allowPlans || [p.id]).includes(p.id) : (ai.allowPacks || [p.id]).includes(p.id)));
   const maxDisc = ai.negStyle === "nunca" ? 0 : Number(ai.maxDiscount || 0);
-  const sys = buildSystemPrompt(agent, products, lead, bot.platform === "telegram" ? "Telegram" : "WhatsApp", await leadContext(lead));
+  const ctx = await leadContext(lead);
+  const left = Math.max(0, Number(ai.maxSamples ?? 3) - (s.sent?.length || 0));
+  ctx.push(ai.samples?.length ? `Prévias: ${s.sent?.length || 0} enviadas, ${left} ainda disponíveis${left ? "" : " (não envie mais prévias)"}.` : "Não há prévias cadastradas.");
+  if (pixPending) ctx.push(`Pix já enviado e aguardando pagamento. Mensagens dele depois do Pix: ${s.afterPix} de ${maxAfterPix}. Seja breve e conduza ao pagamento.`);
+  const sys = buildSystemPrompt(agent, products, lead, bot.platform === "telegram" ? "Telegram" : "WhatsApp", ctx);
   const res = await callModel(sec.openai_key, sec.openai_model, sys, s.hist);
   if (!res.ok) {
     console.error("openai", res.status, res.error);
@@ -448,7 +488,7 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
     await sb.from("conversations").update({ handler: "humano", attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
     return send(bot, lead, { text: replies[last] });
   }
-  if (out.send_sample && ai.samples?.length) {
+  if (out.send_sample && ai.samples?.length && (s.sent?.length || 0) < Number(ai.maxSamples ?? 3)) {
     s.sent = s.sent || [];
     const next = (ai.samples as string[]).find((id) => !s.sent.includes(id));
     if (next) { s.sent.push(next); await setSession(lead, s); await send(bot, lead, { media: await mediaUrls(lead.workspace_id, [next]) }); }
@@ -469,7 +509,7 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
     let amount = Math.round(Number(ch.amount || 0) * 100);
     let ok = false;
     if (list.length) {
-      const floor = Math.ceil(listTotal * (1 - maxDisc / 100));
+      const floor = list.reduce((t: number, p: any) => t + floorFor(ai, p), 0);
       if (!amount) amount = Math.round(listTotal * (1 - (s.discount || 0) / 100));
       amount = Math.min(listTotal, Math.max(floor, amount)); // nunca abaixo do limite nem acima do preço cheio
       ok = true;
@@ -492,6 +532,10 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
 }
 
 // ---------------------------------------------------------------- texto livre
+async function reopenOnPayment(ws: string, orderId: string) {
+  const { data: o } = await sb.from("orders").select("lead_id").eq("workspace_id", ws).eq("id", orderId).maybeSingle();
+  if (o?.lead_id) await sb.from("conversations").update({ handler: "ia" }).eq("workspace_id", ws).eq("lead_id", o.lead_id).eq("handler", "encerrado");
+}
 // Várias pessoas ao mesmo tempo: cada contato tem sua própria fila. Se a pessoa manda 3 mensagens seguidas,
 // o agente espera ela terminar, lê tudo junto e responde uma vez (sem respostas cruzadas ou duplicadas).
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -517,6 +561,7 @@ export async function inbound(bot: Bot, lead: Lead, text: string) {
 export async function onText(bot: Bot, lead: Lead, text: string, logged = false) {
   if (!logged) await logMsg(lead, "lead", text);
   const { data: conv } = await sb.from("conversations").select("handler").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).maybeSingle();
+  if (conv?.handler === "encerrado") return; // parou de responder para economizar (cliente enrolando)
   if (conv?.handler === "humano") { await sb.from("conversations").update({ attention: true, updated_at: new Date().toISOString() }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id); return; }
   // WhatsApp: resposta numérica escolhe a opção
   if (bot.platform === "whatsapp" && /^\s*\d{1,2}\s*$/.test(text)) {

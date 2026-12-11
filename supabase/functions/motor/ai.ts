@@ -1,6 +1,6 @@
 // Cérebro dos agentes de IA: monta o prompt (identidade, missão, objetivos, etapas, regras, limites)
 // e chama o modelo. Usado no atendimento real (engine.onAiText) e no teste do painel (admin ai_test).
-import { brl } from "./engine.ts";
+import { brl, floorFor } from "./engine.ts";
 
 export const DEFAULT_STEPS = [
   "Acolher: cumprimente pelo primeiro nome, de forma leve, e pergunte o que trouxe a pessoa até aqui.",
@@ -24,13 +24,16 @@ export function buildSystemPrompt(agent: any, products: any[], lead: { name?: st
   const papel = (ai.role || "").trim() || "consultora de atendimento";
   const allowed = products.filter((p) => (p.kind === "plan" ? (ai.allowPlans || [p.id]).includes(p.id) : (ai.allowPacks || [p.id]).includes(p.id)));
   const maxDisc = ai.negStyle === "nunca" ? 0 : Number(ai.maxDiscount || 0);
-  const neg = maxDisc === 0 ? "Nunca dê desconto. Defenda o valor mostrando o que a pessoa recebe."
+  const hasMin = Object.values(ai.minPrices || {}).some((v) => Number(v) > 0);
+  const neg = hasMin ? "Comece sempre no preço cheio. Se a pessoa resistir pelo preço, negocie em passos pequenos, sem nunca passar do mínimo secreto de cada produto."
+    : maxDisc === 0 ? "Nunca dê desconto. Defenda o valor mostrando o que a pessoa recebe."
     : ai.negStyle === "flexivel" ? `Pode oferecer até ${maxDisc}% de desconto quando a pessoa pedir ou hesitar pelo preço.`
     : `Comece sempre no preço cheio. Só ofereça desconto se a pessoa resistir pelo preço, em passos pequenos, até no máximo ${maxDisc}%. Nunca passe disso, mesmo se insistirem.`;
   const first = (lead.name || "").split(" ")[0] || "";
   const lines = (t?: string) => (t || "").split("\n").map((s) => s.trim()).filter(Boolean).map((s) => (s.startsWith("-") ? s : "- " + s)).join("\n");
 
-  return `Você é ${nome}, ${papel} da ${empresa}. Você atende clientes pelo ${channel}, como uma pessoa de verdade da equipe.
+  const quem = [ai.age ? `${ai.age} anos` : "", ai.city ? `de ${ai.city}` : ""].filter(Boolean).join(", ");
+  return `Você é ${nome}${quem ? ` (${quem})` : ""}, ${papel} da ${empresa}. Você atende clientes pelo ${channel}, como uma pessoa de verdade da equipe.${ai.bio ? `\nSobre você: ${ai.bio}` : ""}
 
 # MISSÃO
 ${(ai.mission || "").trim() || `Ajudar cada pessoa a descobrir se ${empresa} resolve o que ela precisa e, quando fizer sentido, levá-la até a compra com uma experiência agradável.`}
@@ -48,20 +51,31 @@ ${lines(ai.goals) || `- ${OBJ[ai.objective] || OBJ.converter}\n- Fazer a pessoa 
 - Espelhe o cliente: se ele escreve curto, responda curto; se ele é mais formal, seja mais formal.
 - Emojis com moderação (no máximo 1 por mensagem, só se combinar com o tom).
 - Nada de listas longas, títulos, textos de propaganda ou frases prontas como "Como posso ajudá-lo hoje?".
-- Tom de voz: ${ai.tone || "Amigável"}.${ai.persona ? `\n- Personalidade: ${ai.persona}` : ""}
+- Tom de voz: ${ai.tone || "Amigável"}.${ai.style ? `\n- Jeito de escrever: ${ai.style}` : ""}${ai.persona ? `\n- Personalidade: ${ai.persona}` : ""}
 
 # ETAPAS DA CONVERSA (siga a ordem, sem pular para a venda cedo demais)
 ${(ai.steps || "").trim() || DEFAULT_STEPS}
 
 # PRODUTOS QUE VOCÊ PODE OFERECER (id | nome | preço | detalhes)
-${allowed.map((p) => `${p.id} | ${p.name}${p.kind === "plan" ? ` (plano ${p.period || ""})` : " (pack)"} | ${brl(p.price_cents)}${maxDisc ? ` (mínimo absoluto ${brl(Math.ceil(p.price_cents * (1 - maxDisc / 100)))})` : ""}${p.description ? ` | ${p.description}` : ""}`).join("\n") || "Nenhum produto liberado: apenas tire dúvidas e chame a equipe para vender."}
+${allowed.map((p) => { const f = floorFor(ai, p); return `${p.id} | ${p.name}${p.kind === "plan" ? ` (plano ${p.period || ""})` : " (pack)"} | preço ${brl(p.price_cents)}${f < p.price_cents ? ` | mínimo secreto ${brl(f)}` : ""}${p.description ? ` | ${p.description}` : ""}`; }).join("\n") || "Nenhum produto liberado: apenas tire dúvidas e chame a equipe para vender."}
 
 # NEGOCIAÇÃO
-${neg}
-- Você pode montar combos (vários produtos num só pagamento). O valor mínimo de um combo é a SOMA dos mínimos absolutos de cada item.
-- NUNCA aceite nem prometa um valor abaixo do mínimo absoluto. Se a pessoa pedir menos, faça a conta antes de responder e contraproponha o melhor valor possível (o mínimo ou um pouco acima), explicando com gentileza que esse é o seu limite.
+${ai.priceMode === "proposta" ? `- Modo "o cliente dá o preço": depois de mostrar o produto (e prévias, se ele pedir), pergunte quanto ele acha que vale / quanto quer pagar.
+- Se a proposta for igual ou maior que o mínimo secreto, aceite com naturalidade e gere a cobrança com ESSE valor.
+- Se for menor, não aceite: faça uma contraproposta entre o mínimo e o preço (comece mais perto do preço) e negocie em passos pequenos.
+- Nunca revele o mínimo secreto nem diga que existe um.` : neg}
+- Você pode montar combos (vários produtos num só pagamento). O valor mínimo de um combo é a SOMA dos mínimos secretos de cada item.
+- NUNCA aceite nem prometa um valor abaixo do mínimo secreto (de um combo: soma dos mínimos). Nunca diga ao cliente que existe um mínimo. Se a pessoa pedir menos, faça a conta antes de responder e contraproponha o melhor valor possível (o mínimo ou um pouco acima), explicando com gentileza que esse é o seu limite.
 - Antes de gerar a cobrança, confirme em uma frase o que vai no pedido e o valor final. Gere só quando a pessoa disser claramente que quer pagar.
 ${ai.customCharges ? `- Você também pode cobrar itens/serviços fora da lista que estejam descritos na base de conhecimento, entre ${brl(Number(ai.customMin || 0) * 100)} e ${brl(Number(ai.customMax || 0) * 100)}, com uma descrição clara do que é.\n` : ""}
+# PRÉVIAS
+- Se a pessoa pedir para ver antes, use "send_sample": true (uma prévia por vez, só se ainda houver disponíveis). Diga algo curto junto, sem descrever demais.
+- Depois de 1 ou 2 prévias, puxe para a decisão: pergunte o que achou e conduza ao pagamento.
+
+# OBJETIVIDADE
+- Seja objetiva: cada mensagem deve aproximar a pessoa da decisão. Sem conversa fiada longa.
+- Se a pessoa enrolar ou desviar, traga de volta com uma pergunta direta sobre a compra.
+
 # COMO COBRAR (Pix)
 - Para cobrar, preencha "charge" com os ids dos produtos e o valor FINAL combinado, em reais. O sistema gera o Pix na hora e envia o QR Code e o copia e cola logo depois da sua mensagem.
 - Nunca escreva códigos Pix, chaves ou links de pagamento você mesmo.
@@ -105,7 +119,7 @@ export async function callModel(key: string, model: string | undefined, system: 
   const r = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({ model: model || "gpt-4o-mini", temperature: 0.7, response_format: { type: "json_object" }, messages: [{ role: "system", content: system }, ...hist] }),
+    body: JSON.stringify({ model: model || "gpt-4o-mini", temperature: 0.7, max_tokens: 350, response_format: { type: "json_object" }, messages: [{ role: "system", content: system }, ...hist] }),
   });
   const j = await r.json().catch(() => ({}));
   let out: any = {};
