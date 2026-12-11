@@ -10,6 +10,10 @@
   const isMine = (chat, text) => mine.has(key(chat, text));
   const PLACEHOLDER = { ptt: '(enviou um áudio)', audio: '(enviou um áudio)', image: '(enviou uma imagem)', video: '(enviou um vídeo)', document: '(enviou um arquivo)', sticker: '(enviou uma figurinha)', location: '(enviou uma localização)', vcard: '(enviou um contato)' };
   let started = false;
+  // ids das mensagens de entrega (para repassar "entregue"/"lido" do WhatsApp ao motor)
+  const TRACK = '__colab_track';
+  const tracked = new Set((() => { try { return JSON.parse(localStorage.getItem(TRACK) || '[]'); } catch (e) { return []; } })());
+  const track = (id) => { if (!id) return; tracked.add(id); try { localStorage.setItem(TRACK, JSON.stringify([...tracked].slice(-300))); } catch (e) {} };
 
   async function hello() {
     try {
@@ -38,6 +42,13 @@
         out('msg', { from: chat, name: msg.notifyName || msg.senderObj?.pushname || msg.senderObj?.name || '', text, type: msg.type, msgId: wid(msg.id) });
       } catch (e) { out('log', 'evento: ' + e.message); }
     });
+    // confirmações do WhatsApp: 2 = entregue no aparelho, 3 = lido, 4 = reproduzido
+    WPP.on('chat.msg_ack_change', (e) => {
+      try {
+        const ids = (e?.ids || []).map((x) => wid(x)).filter((id) => tracked.has(id));
+        if (ids.length && Number(e.ack) >= 2) out('mack', { ids, ack: Number(e.ack) });
+      } catch (err) { out('log', 'ack: ' + err.message); }
+    });
     hello();
     out('ready', {});
   }
@@ -59,6 +70,17 @@
     for (const it of items || []) {
       const chat = it.chat_id; const p = it.payload || {};
       try {
+        if (p.verify) { // o motor não recebeu a confirmação de um envio: procura a marca na conversa antes de reenviar
+          let found = null;
+          try {
+            const msgs = await WPP.chat.getMessages(chat, { count: 80 });
+            const m = (msgs || []).find((x) => x?.id?.fromMe && p.verify.marker && String(x.caption || '').includes(p.verify.marker));
+            if (m) found = wid(m.id);
+          } catch (e) { results.push({ id: it.id, ok: false, error: 'verificação: ' + (e?.message || e) }); continue; }
+          if (found) track(found);
+          results.push({ id: it.id, ok: true, msgId: found, verified: !!found });
+          continue;
+        }
         if (p.removeFrom) { // plano venceu: remove a pessoa do grupo
           await WPP.group.removeParticipants(p.removeFrom, [chat]);
           results.push({ id: it.id, ok: true }); continue;
@@ -78,8 +100,10 @@
         for (const m of p.media || []) {
           if (!m.dataUrl) throw new Error('arquivo não baixado');
           mark(chat, '');
-          const r = await WPP.chat.sendFileMessage(chat, m.dataUrl, { type: 'auto-detect', createChat: true });
+          // a legenda leva a marca invisível da entrega (permite verificar sem reenviar); WA-JS espera a confirmação do servidor
+          const r = await WPP.chat.sendFileMessage(chat, m.dataUrl, { type: 'auto-detect', caption: p.caption || undefined, createChat: true });
           sentId = wid(r?.id) || sentId;
+          if (p.deliveryId) track(sentId);
           await sleep(1200);
         }
         if (p.text) {

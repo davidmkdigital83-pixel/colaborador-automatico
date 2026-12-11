@@ -46,7 +46,7 @@ export const handler = async (req: Request): Promise<Response> => {
   };
   const fin = async (pid: string) => (await sb.from("payments").select("financial_status,status,last_error").eq("mp_payment_id", pid).maybeSingle()).data;
   const ord = async (id: string) => (await sb.from("orders").select("status,paid_at").eq("workspace_id", ws).eq("id", id).maybeSingle()).data;
-  const deliv = async (id: string) => (await sb.from("deliveries").select("content_id,status").eq("workspace_id", ws).eq("order_id", id)).data || [];
+  const deliv = async (id: string) => (await sb.from("deliveries").select("content_id,status,state,last_error").eq("workspace_id", ws).eq("order_id", id)).data || [];
 
   // 1–3: geração, valor e pedido válido
   const leadA = await mkLead();
@@ -103,8 +103,11 @@ export const handler = async (req: Request): Promise<Response> => {
     await gw(pk.payment_id, { status: "approved", status_detail: "accredited" });
     await hook(pk.payment_id, { reqId: crypto.randomUUID() });
     const dp = await deliv(pk.order_id);
-    return [d.length === 1 && d[0].status === "enviado" && g.order_state === "DELIVERED" && dp.length === 2 && dp.every((x) => x.status === "enviado"),
-      { foto: d.map((x) => x.status), estado: g.order_state, pack_arquivos: dp.map((x) => x.status) }];
+    // Fase 7: com a extensão, o arquivo fica ACEITO na fila do WhatsApp até a extensão confirmar o envio (não é "enviado" antes disso).
+    // O "vídeo" do catálogo de teste é um PNG: o Delivery Engine recusa por formato (correto).
+    return [d.length === 1 && d[0].state === "ACCEPTED" && g.order_state === "DELIVERING" && dp.length === 2
+      && dp.some((x) => x.content_id === PHOTO.id.slice(2) && x.state === "ACCEPTED") && dp.some((x) => x.state === "FAILED" && x.last_error === "formato_nao_suportado"),
+      { foto: d.map((x) => x.state), estado: g.order_state, pack_arquivos: dp.map((x) => `${x.state}${x.last_error ? ":" + x.last_error : ""}`) }];
   });
   // 6: expirado + renovação validada (sem duplicar automaticamente)
   await t(6, "Pagamento expirado (e renovação)", async () => {

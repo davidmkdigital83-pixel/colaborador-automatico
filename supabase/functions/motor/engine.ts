@@ -408,7 +408,8 @@ export async function fulfill(ws: string, orderId: string) {
   for (const pl of bought.filter((p: any) => p.kind === "plan")) { const l = await grantAccess(bot, lead, pl, order); if (l) link = link ? `${link}\n${l}` : l; }
   const packs = bought.filter((p: any) => p.kind === "pack");
   const hasContents = (order.items?.contents || []).length > 0;
-  if (hasContents) {
+  const { count: queued } = await sb.from("deliveries").select("id", { count: "exact", head: true }).eq("workspace_id", ws).eq("order_id", orderId);
+  if (hasContents || queued) {
     await prepareDeliveries(ws, orderId, lead.id);
     const r = await runDeliveries(ws, orderId, bot, lead);
     if (r.fail) {

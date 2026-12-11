@@ -30,7 +30,7 @@ async function post(body, tries = 3) {
 async function call(body) {
   const c = await cfg();
   if (!c.token) return { error: 'sem código' };
-  if (!c.enabled && body.op !== 'hello' && body.op !== 'ack') return { paused: true };
+  if (!c.enabled && body.op !== 'hello' && body.op !== 'ack' && body.op !== 'mack') return { paused: true };
   try {
     const { r, j } = await post({ ...body, token: c.token, keyword: c.keyword });
     const extra = body.op === 'hello' && r.ok ? { number: String(body.me?.id || '').replace(/@.*/, '') } : {};

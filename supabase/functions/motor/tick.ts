@@ -2,6 +2,7 @@
 import { runDeliveries } from "./content.ts";
 import { canRecover, recoveryText, rulesOf, event, expireOffers } from "./sales.ts";
 import { reconcilePayments } from "./payment_adapter.ts";
+import { sweepDeliveries } from "./delivery.ts";
 import { sb, json, getBot, getAgent, getSession, setSession, send, fill, brl, productButtons, createPix, tgCall, evo, waRaw, mediaUrls, toTelegramHtml, Lead, Bot } from "./engine.ts";
 
 const DAY = 86_400_000;
@@ -23,7 +24,7 @@ export const handler = async (req: Request): Promise<Response> => {
     }
     // 2) assinaturas: aviso de vencimento, expiração e win-back
     await subscriptions(count);
-    await retryDeliveries(count);
+    await sweepDeliveries(count);
     await expireOffers(count);
     await reconcilePayments(count);
     // 3) posts e mailings agendados
@@ -254,17 +255,4 @@ async function runMailing(ws: string, id: string, key: string) {
   return true;
 }
 
-// Entregas que falharam (ou travaram) são reenviadas sozinhas, até 5 tentativas, sem duplicar.
-async function retryDeliveries(count: (k: string) => void) {
-  const stuck = new Date(Date.now() - 5 * 60_000).toISOString();
-  await sb.from("deliveries").update({ status: "falhou", last_error: "travou no envio" }).eq("status", "enviando").lt("updated_at", stuck);
-  const { data } = await sb.from("deliveries").select("workspace_id,order_id,lead_id").eq("status", "falhou").lt("attempts", 5)
-    .lt("updated_at", new Date(Date.now() - 2 * 60_000).toISOString()).limit(20);
-  const seen = new Set<string>();
-  for (const d of data || []) {
-    const k = d.workspace_id + d.order_id; if (seen.has(k)) continue; seen.add(k);
-    const { data: lead } = await sb.from("leads").select("*").eq("workspace_id", d.workspace_id).eq("id", d.lead_id).maybeSingle();
-    const bot = lead?.bot_id ? await getBot(lead.bot_id) : null;
-    if (lead && bot) { const r = await runDeliveries(d.workspace_id, d.order_id, bot, lead as Lead); if (r.ok) count("entrega_reenviada"); }
-  }
-}
+// Entregas: agora pelo Delivery Engine (sweepDeliveries) — retomada com backoff, sem reenviar o que já saiu.

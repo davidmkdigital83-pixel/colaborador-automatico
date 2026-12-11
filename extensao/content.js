@@ -18,6 +18,7 @@ window.addEventListener('message', async (ev) => {
   if (d.type === 'msg') deliver(await bg({ op: 'msg', ...d.data })); // cada contato é atendido em paralelo
   if (d.type === 'mine') bg({ op: 'mine', ...d.data });
   if (d.type === 'acks') bg({ op: 'ack', results: d.data });
+  if (d.type === 'mack') bg({ op: 'mack', ...d.data });
   if (d.type === 'log') console.log('[Colaborador Automático]', d.data);
 });
 

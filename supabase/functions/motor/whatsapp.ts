@@ -1,5 +1,6 @@
 // Webhook da Evolution API (WhatsApp não oficial): .../functions/v1/whatsapp?bot=<id>&s=<segredo>
 import { sb, getBot, upsertLead, onStart, inbound, logMsg, json } from "./engine.ts";
+import { onEvolutionStatus } from "./delivery.ts";
 
 export const handler = async (req: Request): Promise<Response> => {
   const url = new URL(req.url);
@@ -12,6 +13,13 @@ export const handler = async (req: Request): Promise<Response> => {
     if (event === "connection.update") {
       const st = ev.data?.state;
       await sb.from("bots").update({ status: st === "open" ? "ativo" : st === "connecting" ? "conectando" : "desconectado", last_error: null }).eq("id", bot.id);
+      return json({ ok: true });
+    }
+    if (event === "messages.update") { // status das mensagens enviadas (Delivery Engine: enviado / entregue / lido)
+      for (const u of (Array.isArray(ev.data) ? ev.data : [ev.data]).slice(0, 50)) {
+        const id = u?.keyId || u?.key?.id; const st = u?.status || u?.update?.status;
+        if (id && st && (u?.fromMe ?? u?.key?.fromMe ?? true)) await onEvolutionStatus(bot.workspace_id, String(id), String(st));
+      }
       return json({ ok: true });
     }
     if (event === "messages.upsert") {

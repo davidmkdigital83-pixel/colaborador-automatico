@@ -18,8 +18,9 @@ import { handler as testbrain } from "./testbrain.ts";
 import { handler as testcontent } from "./testcontent.ts";
 import { handler as testsales } from "./testsales.ts";
 import { handler as testpayment } from "./testpayment.ts";
+import { handler as testdelivery } from "./testdelivery.ts";
 
-const routes: Record<string, (r: Request) => Promise<Response>> = { telegram, whatsapp, "mp-webhook": mp, admin, tick, waext, "test-pay": testpay, "test-brain": testbrain, "test-content": testcontent, "test-sales": testsales, "test-payment": testpayment };
+const routes: Record<string, (r: Request) => Promise<Response>> = { telegram, whatsapp, "mp-webhook": mp, admin, tick, waext, "test-pay": testpay, "test-brain": testbrain, "test-content": testcontent, "test-sales": testsales, "test-payment": testpayment, "test-delivery": testdelivery };
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });

@@ -6,11 +6,22 @@
 //   op=poll   {}                                      → devolve as mensagens a enviar
 //   op=ack    { results:[{id, ok, error}] }           → confirma o envio
 import { sb, json, CORS, getBot, upsertLead, onStart, inbound, logMsg, Bot } from "./engine.ts";
+import { onExtAck, onMessageAck } from "./delivery.ts";
 
 async function claim(bot: Bot) {
-  // reenvia o que ficou preso em "enviando" há mais de 3 minutos (navegador fechado no meio)
-  await sb.from("wa_outbox").update({ status: "pendente" }).eq("bot_id", bot.id).eq("status", "enviando")
-    .lt("sent_at", new Date(Date.now() - 180_000).toISOString());
+  // ficou preso em "enviando" há mais de 3 minutos (navegador fechado no meio):
+  //  - mensagem comum: volta para a fila (como antes);
+  //  - arquivo de entrega: NÃO reenvia no escuro — pede para a extensão procurar a marca na conversa antes.
+  const old = new Date(Date.now() - 180_000).toISOString();
+  const { data: stuck } = await sb.from("wa_outbox").select("id, chat_id, payload").eq("bot_id", bot.id).eq("status", "enviando").lt("sent_at", old).limit(50);
+  for (const ob of stuck || []) {
+    const did = ob.payload?.deliveryId;
+    if (!did) { await sb.from("wa_outbox").update({ status: "pendente" }).eq("id", ob.id).eq("status", "enviando"); continue; }
+    const { data: moved } = await sb.from("wa_outbox").update({ status: "verificar" }).eq("id", ob.id).eq("status", "enviando").select("id");
+    if (!moved?.length) continue;
+    await sb.from("deliveries").update({ state: "UNKNOWN", last_error: "sem_confirmacao_da_extensao" }).eq("id", did).eq("state", "ACCEPTED");
+    await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: ob.chat_id, payload: { verify: { deliveryId: did, marker: ob.payload.caption || "" } } });
+  }
   const { data } = await sb.from("wa_outbox").select("id, chat_id, payload").eq("bot_id", bot.id).eq("status", "pendente").order("id").limit(20);
   const ids = (data || []).map((x) => x.id);
   if (ids.length) await sb.from("wa_outbox").update({ status: "enviando", sent_at: new Date().toISOString() }).in("id", ids);
@@ -66,14 +77,17 @@ export const handler = async (req: Request): Promise<Response> => {
       }
       case "ack": {
         for (const r of (Array.isArray(b.results) ? b.results : []).slice(0, 50)) {
-          if (r.ok && r.msgId) { // arquivo de uma entrega: guarda o id da mensagem do WhatsApp
-            const { data: ob } = await sb.from("wa_outbox").select("payload").eq("id", r.id).eq("bot_id", bot.id).maybeSingle();
-            if (ob?.payload?.deliveryId) await sb.from("deliveries").update({ external_message_id: `wa:${String(r.msgId).slice(0, 120)}` }).eq("id", ob.payload.deliveryId);
-          }
-          await sb.from("wa_outbox").update(r.ok ? { status: "enviado", error: null, sent_at: now } : { status: "erro", error: String(r.error || "falha").slice(0, 300) })
+          const { data: cur } = await sb.from("wa_outbox").select("status").eq("id", r.id).eq("bot_id", bot.id).maybeSingle();
+          if (!cur) continue;
+          await sb.from("wa_outbox").update(r.ok ? { status: r.verified === false ? "nao_encontrado" : "enviado", error: null, sent_at: now } : { status: "erro", error: String(r.error || "falha").slice(0, 300) })
             .eq("id", r.id).eq("bot_id", bot.id);
+          await onExtAck(bot, r.id, { ok: !!r.ok, msgId: r.msgId || null, error: r.error || null, verified: r.verified ?? null }); // Delivery Engine (estado do arquivo)
         }
         return json({ ok: true });
+      }
+      case "mack": { // confirmações do WhatsApp: 2 = entregue no aparelho, 3 = lido
+        const n = await onMessageAck(bot.workspace_id, (Array.isArray(b.ids) ? b.ids : []).slice(0, 100).map(String), Number(b.ack || 0));
+        return json({ ok: true, updated: n });
       }
       default: return json({ error: "op desconhecida" }, 400);
     }

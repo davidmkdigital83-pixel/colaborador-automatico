@@ -3,7 +3,8 @@
 // (validadas no servidor) → resposta final escrita JÁ com o resultado das ferramentas → envio → registro → memória.
 // A IA nunca confirma algo que uma ferramenta não confirmou: o resultado das ferramentas chega antes da resposta.
 import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
-import { prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } from "./content.ts";
+import { agentLog, getMemory, saveMemory } from "./content.ts";
+import { dispatchOrder, resolveFiles, retryDelivery, summary as deliverySummary } from "./delivery.ts";
 import { listContents, priceOf, selectContent, getContent, publicView, getPackDetails, getContentPreview, previewFor, isAvailable, packFiles, stripId, Kind } from "./catalog.ts";
 import { createPayment, getPaymentStatus, getPaymentDetails, cancelPayment, renewalCheck } from "./payment_adapter.ts";
 import { rulesOf, calculateBundlePrice, validateOffer, counterFor, keyOf, upsertOffer, openOffer, recentlyRejected, event, setStage, ownedIds, cleanCombination,
@@ -124,11 +125,13 @@ export const TOOL_SPECS = [
   { name: "cancel_payment", description: "Cancela no Mercado Pago o PIX pendente (quando a pessoa desistiu antes de pagar).", parameters: { type: "object", properties: { order_id: { type: "string" }, reason: { type: "string" } } } },
   { name: "renew_pix", description: "Gera um novo PIX para um pedido cujo PIX expirou ou foi cancelado (mesmos itens e valor, depois de validar).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
   { name: "get_order_status", description: "Situação de um pedido (pagamento e entregas).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
-  { name: "send_photo", description: "Reenvia as fotos de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" } }, required: ["order_id"] } },
-  { name: "send_video", description: "Reenvia os vídeos de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" } }, required: ["order_id"] } },
-  { name: "send_pack", description: "Reenvia todos os arquivos de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" } }, required: ["order_id"] } },
-  { name: "get_customer_memory", description: "Lê a memória salva desta pessoa.", parameters: { type: "object", properties: {} } },
-  { name: "save_customer_memory", description: "Salva fatos úteis que a pessoa contou (nome, preferências, interesses, estilo). Nunca dados sensíveis (documentos, endereço, saúde, dados bancários).", parameters: { type: "object", properties: { data: { type: "object", properties: { nome: { type: "string" }, preferences: { type: "string" }, interests: { type: "string" }, communication_style: { type: "string" }, relevant_information: { type: "string" } } } }, required: ["data"] } },
+  { name: "send_photo", description: "Entrega uma foto de um pedido PAGO (o sistema valida o pagamento e o destinatário). Sem content_id: todas as fotos do pedido.", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" }, customer_id: { type: "string" } } } },
+  { name: "send_video", description: "Entrega um vídeo de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" }, customer_id: { type: "string" } } } },
+  { name: "send_pack", description: "Entrega todos os arquivos de um pack de um pedido PAGO (continua de onde parou, sem repetir).", parameters: { type: "object", properties: { order_id: { type: "string" }, pack_id: { type: "string" }, customer_id: { type: "string" } } } },
+  { name: "get_delivery_status", description: "Estado real da entrega de um pedido (ou de um arquivo).", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" } } } },
+  { name: "get_order_delivery", description: "Resumo da entrega do pedido: cada arquivo e o estado.", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
+  { name: "retry_delivery", description: "Tenta de novo o que falhou. Se a pessoa diz que não recebeu um arquivo já enviado, use customer_reported_missing=true (1 reenvio controlado; o que já foi confirmado como entregue não é reenviado).", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" }, customer_reported_missing: { type: "boolean" } } } },
+  { name: "request_delivery_support", description: "Chama uma pessoa da equipe para resolver uma entrega com problema.", parameters: { type: "object", properties: { order_id: { type: "string" }, reason: { type: "string" } }, required: ["reason"] } },
   { name: "request_human_support", description: "Passa a conversa para uma pessoa da equipe (pedido explícito, reclamação, reembolso, problema que você não resolve).", parameters: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] } },
 ];
 
@@ -651,14 +654,56 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
         deliveries: { total: (d || []).length, sent: (d || []).filter((x) => x.status === "enviado").length, failed: (d || []).filter((x) => x.status === "falhou").length } };
     }
     case "send_photo": case "send_video": case "send_pack": {
-      const o = await orderFor(t, args.order_id);
-      if (!o) return { ok: false, error: "pedido_nao_encontrado" };
-      if (o.status !== "pago") return { ok: false, error: "pagamento_pendente", hint: "nada é entregue antes do pagamento confirmado" };
+      // Delivery Engine: o backend resolve os arquivos pelo pedido; a IA só informa ids. Nada sai sem pagamento validado.
       if (t.dry) return { ok: true, simulated: true };
-      await prepareDeliveries(ws, o.id, t.lead.id);
-      await sb.from("deliveries").update({ attempts: 0 }).eq("workspace_id", ws).eq("order_id", o.id).eq("status", "falhou");
-      const r = await runDeliveries(ws, o.id, t.bot, t.lead);
-      return { ok: true, resent: r.ok, failed: r.fail, note: r.ok + r.fail === 0 ? "tudo deste pedido já foi entregue antes" : undefined };
+      if (args.customer_id && String(args.customer_id) !== t.lead.id) return { ok: false, error: "cliente_nao_corresponde" };
+      const o = await orderFor(t, args.order_id ? String(args.order_id) : undefined);
+      if (!o) return { ok: false, error: "pedido_nao_encontrado" };
+      const files = await resolveFiles(ws, o.id);
+      const wanted = name === "send_pack" ? String(args.pack_id || "") : String(args.content_id || "");
+      let only: string[] | undefined;
+      if (wanted) {
+        const cid = wanted.replace(/^c:/, "");
+        if (name === "send_pack") {
+          const { data: oi } = await sb.from("order_items").select("content_id").eq("workspace_id", ws).eq("order_id", o.id).eq("content_id", cid).maybeSingle();
+          if (!oi) return { ok: false, error: "pack_fora_do_pedido" };
+          const { data: rel } = await sb.from("content_pack_items").select("item_id").eq("workspace_id", ws).eq("pack_id", cid);
+          only = (rel || []).map((r: any) => r.item_id);
+        } else {
+          const f = files.get(cid);
+          if (!f) return { ok: false, error: "arquivo_fora_do_pedido" };
+          if ((name === "send_photo" && f.kind !== "PHOTO") || (name === "send_video" && f.kind !== "VIDEO")) return { ok: false, error: "tipo_incorreto" };
+          only = [cid];
+        }
+      }
+      const r = await dispatchOrder(ws, o.id, { onlyContentIds: only, expectedLeadId: t.lead.id, source: "tool" });
+      if (!r.ok) return { ok: false, error: r.reason, hint: r.reason === "pedido_nao_pago" || r.reason === "pagamento_nao_confirmado" ? "nada é entregue antes do pagamento confirmado" : "não entregue; explique com naturalidade sem inventar" };
+      return { ok: true, order_id: o.id, order_state: r.order_state, files: r.files.filter((f) => !only || only.includes(f.content_id.slice(2))), say: r.say,
+        hint: "fale SÓ do que os estados mostram: ACCEPTED/QUEUED/RETRYING = em envio; SENT = enviado; DELIVERED/READ = chegou; FAILED = problema. Já enviado não é reenviado por aqui (use retry_delivery se a pessoa disser que não recebeu)." };
+    }
+    case "get_delivery_status": case "get_order_delivery": {
+      if (t.dry) return { ok: true, simulated: true };
+      const o = await orderFor(t, args.order_id ? String(args.order_id) : undefined);
+      if (!o) return { ok: false, error: "pedido_nao_encontrado" };
+      const r = await deliverySummary(ws, o.id);
+      const files = args.content_id ? r.files.filter((f) => f.content_id === "c:" + String(args.content_id).replace(/^c:/, "")) : r.files;
+      return { ok: true, order_id: o.id, order_state: r.order_state, payment: o.status === "pago" ? "confirmado" : "não confirmado", files, counts: r.counts, say: r.say };
+    }
+    case "retry_delivery": {
+      if (t.dry) return { ok: true, simulated: true };
+      const o = await orderFor(t, args.order_id ? String(args.order_id) : undefined);
+      if (!o) return { ok: false, error: "pedido_nao_encontrado" };
+      const r = await retryDelivery(ws, t.lead.id, o.id, { contentId: args.content_id ? String(args.content_id) : undefined, reportedMissing: !!args.customer_reported_missing });
+      if (!r.ok) return r;
+      return { ok: true, actions: r.actions, order_state: r.delivery.order_state, files: r.delivery.files, say: r.delivery.say,
+        hint: "conte o que aconteceu de verdade: 'reenviando' só quando a ação disser; 'entrega_confirmada' = chegou no aparelho; 'reenvio_ja_feito' = chame suporte" };
+    }
+    case "request_delivery_support": {
+      if (t.dry) return { ok: true, simulated: true };
+      const o = await orderFor(t, args.order_id ? String(args.order_id) : undefined);
+      await sb.from("conversations").update({ handler: "humano", attention: true }).eq("workspace_id", ws).eq("lead_id", t.lead.id);
+      await agentLog(ws, t.lead.id, t.bot.agent_id || null, "suporte_entrega", true, { order_id: o?.id || null, motivo: String(args.reason || "").slice(0, 200) });
+      return { ok: true, handed_off: true, instruction: "avise que uma pessoa da equipe vai verificar a entrega" };
     }
     case "get_customer_memory": return { ok: true, memory: await retrieveMemory(ws, t.lead.id) };
     case "save_customer_memory": {
@@ -711,7 +756,7 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 - Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. O QR Code e o copia e cola são enviados pelo sistema logo depois da sua mensagem — não escreva código Pix.
 - "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado (use a frase "say" como base). Nunca diga que o dinheiro chegou sem payment_status APPROVED. Pagamento aprovado não significa entrega concluída.
 - PIX expirado/cancelado e a pessoa ainda quer → renew_pix. Desistiu antes de pagar → register_decision cancel (cancela o PIX).
-- Entregas só de pedidos pagos (send_photo / send_video / send_pack). Prévias só pela get_content_preview.
+- Entregas só de pedidos pagos (send_photo / send_video / send_pack); a entrega é automática após o pagamento. Só diga "enviei" quando o estado for SENT/DELIVERED/READ; em envio → "Estou finalizando o envio pra você. Só um instante."; falha → "Tive um probleminha técnico no envio. Vou verificar isso pra você." Não recebeu → retry_delivery. Prévias só pela get_content_preview.
 - Se uma ferramenta falhar, não finja sucesso e não explique o erro técnico para a pessoa: corrija e tente de novo, ou diga com naturalidade que vai verificar.
 - A liberação do conteúdo é AUTOMÁTICA quando o pagamento cai: não peça para a pessoa avisar nem para mandar comprovante (comprovante não libera nada).
 - Gostos e opiniões pessoais que não estão na sua identidade (time, música, comida…): não invente; responda de leve sem se comprometer e devolva a pergunta.
