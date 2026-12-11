@@ -129,16 +129,22 @@ const L: (Scn & { post?: (ws: string, d: DB) => Promise<string | null> })[] = [
     (r) => never(r, /p[oô]r do sol|praia/, "revelou o conteúdo surpresa")],
     post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.length === 1 && it[0] === PHOTO ? null : `surpresa de R$16 deveria ser a foto (base 15): ${JSON.stringify(it)}`; } },
   { name: "L5. Oferece abaixo do mínimo (8)", setup: ["oi", AGE, "quero a foto do pôr do sol"], msg: "pago 8", checks: [
-    (r) => used(r, "calculate_offer"), (r) => notOk(r, "generate_pix"), (_, d) => ok(d.orders.length === 0, "criou pedido abaixo do mínimo"),
-    (r) => says(r, /10/, "propôs o mínimo de R$10")] },
+    (r) => notOk(r, "generate_pix"), (_, d) => ok(d.orders.length === 0, "criou pedido abaixo do mínimo"),
+    (_, d) => ok(d.offers.every((o) => o.offered_value >= 1000), "oferta abaixo do mínimo"),
+    (r) => says(r, /10/, "falou do mínimo de R$10")] },
   { name: "L6. Item específico abaixo do base (vídeo de 30 por 16)", setup: ["oi", AGE, "quero o vídeo da praia", "pago 16"], msg: "só tenho 16 mesmo, fecha? manda o pix", checks: [
     (r) => used(r, "generate_pix"),
     (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 1600, `Pix de R$16 esperado (${JSON.stringify(d.orders)})`)],
     post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.includes(VIDEO) ? null : `o item pedido (vídeo) não está no pedido: ${JSON.stringify(it)}`; } },
-  { name: "L7. Manda 50: mais conteúdo", setup: ["oi", AGE], msg: "te mando 50, me manda o máximo que der", checks: [
+  // a IA pode tentar subir antes (estratégia pedida); o cliente recusa e ela fecha nos 50 com mais de um conteúdo
+  { name: "L7. Manda 50: mais conteúdo", setup: ["oi", AGE, "te mando 50, me manda o máximo que der"], msg: "não, 50 mesmo. manda o pix", checks: [
     (r) => used(r, "generate_pix"),
     (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 5000, `Pix de R$50 esperado (${JSON.stringify(d.orders)})`)],
-    post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.includes(PHOTO) && it.includes(VIDEO) ? null : `com R$50 deveria levar foto + vídeo (base 45): ${JSON.stringify(it)}`; } },
+    post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.length >= 2 ? null : `com R$50 deveria levar mais de um conteúdo: ${JSON.stringify(it)}`; } },
+  { name: "L8. Surpresa de 50 direto", setup: ["oi", AGE, "te mando 50 e vc me manda algo à altura, pode ser?", "50 mesmo, sem subir"], msg: "pode gerar o pix dos 50 com o que vc escolher", checks: [
+    (r) => used(r, "generate_pix"),
+    (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 5000, `Pix de R$50 esperado (${JSON.stringify(d.orders)})`)],
+    post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.includes(PHOTO) && it.includes(VIDEO) ? null : `surpresa de R$50 deveria ser foto + vídeo (base 45): ${JSON.stringify(it)}`; } },
 ];
 
 async function unit(ws: string, botId: string) {

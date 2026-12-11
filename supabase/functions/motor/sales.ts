@@ -91,13 +91,14 @@ export async function upsertOffer(ws: string, leadId: string, agentId: string | 
   const cur = await openOffer(ws, leadId, ids);
   const exp = new Date(Date.now() + rules.offerHours * 3_600_000).toISOString();
   if (cur && !cur.order_id) {
-    const { data } = await sb.from("offers").update({ offered_value: Math.min(offered, cur.original_value), offer_status: status, customer_value: opts.customer ?? cur.customer_value,
+    // (no modo de preço fixo, quem chama já garante offered <= preço; no valor livre o valor pode passar do preço base)
+    const { data } = await sb.from("offers").update({ offered_value: offered, offer_status: status, customer_value: opts.customer ?? cur.customer_value,
       rounds: cur.rounds + (opts.customer != null ? 1 : 0), expiration_date: exp }).eq("id", cur.id).select("*").single();
     return data as Offer;
   }
   await sb.from("offers").update({ offer_status: "SUPERSEDED" }).eq("workspace_id", ws).eq("lead_id", leadId).in("offer_status", ["PRESENTED", "NEGOTIATING"]).is("order_id", null);
   const { data, error } = await sb.from("offers").insert({ workspace_id: ws, lead_id: leadId, agent_id: agentId, content_ids: ids, offer_type: typeOf(items, opts.type),
-    items: items.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: i.price_cents })), original_value: original, offered_value: Math.min(offered, original),
+    items: items.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: i.price_cents })), original_value: original, offered_value: offered,
     customer_value: opts.customer ?? null, offer_status: status, expiration_date: exp, rounds: opts.customer != null ? 1 : 0 }).select("*").single();
   if (error) throw new Error("oferta: " + error.message);
   return data as Offer;
