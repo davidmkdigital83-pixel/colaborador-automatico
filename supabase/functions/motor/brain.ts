@@ -4,7 +4,7 @@
 // A IA nunca confirma algo que uma ferramenta não confirmou: o resultado das ferramentas chega antes da resposta.
 import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
 import { prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } from "./content.ts";
-import { listContents, priceOf, selectContent, getContent, publicView, getPackDetails, getContentPreview, previewFor, isAvailable, Kind } from "./catalog.ts";
+import { listContents, priceOf, selectContent, getContent, publicView, getPackDetails, getContentPreview, previewFor, isAvailable, packFiles, stripId, Kind } from "./catalog.ts";
 import { paymentMatches } from "./pricing.ts";
 import { rulesOf, calculateBundlePrice, validateOffer, counterFor, keyOf, upsertOffer, openOffer, recentlyRejected, event, setStage, ownedIds, cleanCombination,
   upsellFor, scheduleRecovery, schedulePayReminder, optOut, commercialMemory } from "./sales.ts";
@@ -22,7 +22,7 @@ type Item = { id: string; kind: string; name: string; description?: string | nul
 type ToolLog = { tool: string; ok: boolean; ms: number; error?: string };
 export type Turn = {
   bot: Bot; lead: Lead; agent: any; products: any[]; ai: any; s: any; sec: any; dry: boolean;
-  queue: Out[]; tools: ToolLog[]; stop?: "minor"; catalog?: Item[]; previews?: Content[];
+  queue: Out[]; tools: ToolLog[]; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number;
 };
 
 // ============================================================ CONTEXT ENGINE + MEMORY ENGINE
@@ -77,6 +77,7 @@ export async function getContext(t: Turn) {
     pending_order: pending[0] ? { order_id: pending[0].order_id, title: pending[0].title, amount: brl(pending[0].agreed_amount) } : null,
     previews_sent: (t.s.sent || []).length,
     commercial_memory: commercial,
+    customer_budget_this_message: t.budget ? brl(t.budget) : undefined,
     returning_after_hours: t.s.lastTurnAt ? Math.round((Date.now() - t.s.lastTurnAt) / 3_600_000) || undefined : undefined,
     catalog_summary: { photos: cat.filter((c) => c.kind === "PHOTO").length, videos: cat.filter((c) => c.kind === "VIDEO").length,
       packs: cat.filter((c) => c.kind === "PACK").length, other: cat.filter((c) => !["PHOTO", "VIDEO", "PACK"].includes(c.kind)).length },
@@ -122,6 +123,37 @@ async function orderFor(t: Turn, orderId?: string) {
   return data as any;
 }
 
+/** Itens vendáveis dentro de um orçamento (o mínimo cabe), com o valor que pode ser cobrado; registra a oferta para poder virar Pix. */
+async function budgetAlternatives(t: Turn, budget: number, exclude: string[] = []) {
+  const ws = t.lead.workspace_id;
+  const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
+  const cat = await catalogOf(t);
+  const alts = cat.filter((c) => !exclude.includes(c.id) && !owned.has(c.id) && c.kind !== "PLAN" && c.min_cents <= budget)
+    .sort((a, b) => b.price_cents - a.price_cents).slice(0, 2);
+  const out = [];
+  for (const c of alts) {
+    const value = Math.min(c.price_cents, Math.max(budget, c.min_cents));
+    if (!t.dry) {
+      const of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, [c], c.price_cents, value, value < c.price_cents ? "NEGOTIATING" : "PRESENTED", rulesOf(t.ai), { customer: budget, type: "ALTERNATIVE" });
+      await event(ws, t.lead.id, of.id, "ORCAMENTO_BAIXO", "alternative", budget, value, { itens: [c.name] });
+      await setStage(ws, t.lead.id, "NEGOTIATING", "alternativa no orçamento", of.id);
+    }
+    t.s.lastOffer = { items: [c.id], amount: value, accepted: false };
+    out.push({ ...pub(c), price_for_budget: brl(value), price_for_budget_reais: reais(value) });
+    break; // uma alternativa por vez (decisão da pessoa antes de outra)
+  }
+  return out;
+}
+/** Pack existente que já contém todos os itens pedidos e sai mais barato que a soma. */
+async function cheaperPackFor(t: Turn, ids: string[], total: number) {
+  const cat = await catalogOf(t);
+  const packs = cat.filter((c) => c.kind === "PACK" && c.price_cents < total && !ids.includes(c.id));
+  if (!packs.length) return undefined;
+  const files = await packFiles(t.lead.workspace_id, packs.map((p) => stripId(p.id)));
+  const p = packs.find((pk) => ids.every((id) => (files.get(stripId(pk.id)) || []).some((f) => "c:" + f.id === id)));
+  return p ? { ...pub(p), saves: brl(total - p.price_cents) } : undefined;
+}
+
 async function resolveItems(t: Turn, raw: any): Promise<{ list: Item[]; ids: string[] } | { ok: false; error: string; valid_ids?: string[] }> {
   const cat = await catalogOf(t);
   const ids = [...new Set((Array.isArray(raw) ? raw : []).map(String))] as string[];
@@ -150,7 +182,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
     case "search_content": case "search_photos": case "search_videos": case "search_packs": {
       const g = needAge(t); if (g) return g;
       const type = name === "search_photos" ? "PHOTO" : name === "search_videos" ? "VIDEO" : name === "search_packs" ? "PACK" : String(args.type || "ANY").toUpperCase();
-      const budget = args.max_price_reais ? Math.round(Number(args.max_price_reais) * 100) : 0;
+      const budget = args.max_price_reais ? Math.round(Number(args.max_price_reais) * 100) : (t.budget || 0);
       if (type === "PLAN") {
         const plans = (await catalogOf(t)).filter((i) => ["PLAN", "PRODUCT"].includes(i.kind) && (!budget || i.price_cents <= budget));
         return { ok: true, options: plans.slice(0, 10).map(pub) };
@@ -164,6 +196,12 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const fmt = (o: any) => ({ id: o.content_id, type: o.content_type, name: o.title, description: o.description, price: brl(o.price_cents),
         was: o.original_price_cents ? brl(o.original_price_cents) : undefined, duration_seconds: o.duration_seconds, files: o.files, already_shown: o.already_presented, why: o.why });
       for (const o of sel.options.slice(0, 5)) if (!(t.s.discussed || []).includes(o.content_id)) t.s.discussed = [...(t.s.discussed || []), o.content_id].slice(-10);
+      const cat = await catalogOf(t);
+      t.shown = [...(t.shown || []), ...sel.options.map((o) => cat.find((c) => c.id === o.content_id)).filter(Boolean) as Item[]];
+      // orçamento declarado e nada cabe pelo preço: oferece UMA opção vendável dentro do valor (respeitando o mínimo)
+      const inBudget = budget && sel.budget_insufficient ? await budgetAlternatives(t, budget) : [];
+      if (inBudget.length) return { ok: true, customer_budget: brl(budget), nothing_at_list_price: true, option_for_budget: inBudget[0],
+        hint: `a pessoa tem ${brl(budget)}: apresente esta opção por ${inBudget[0].price_for_budget} e espere a decisão (não pergunte se quer ver algo mais barato)` };
       return { ok: true, options: [...sel.options.map(fmt), ...legacy], alternatives: sel.alternatives.map(fmt), budget_insufficient: sel.budget_insufficient || undefined,
         no_match_for_query: sel.matched_query === false || undefined, already_purchased: sel.already_purchased.length ? sel.already_purchased : undefined,
         hint: sel.budget_insufficient ? "nada cabe no orçamento: ofereça a alternativa mais barata" : sel.matched_query === false ? "não há conteúdo com esses termos: diga isso e mostre o que existe" : undefined };
@@ -223,18 +261,14 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
         else await cancelJobs(ws, "retomada", "leadId", t.lead.id);
         return of;
       };
-      const alternatives = async (budget: number) => {
-        const cat = await catalogOf(t);
-        return cat.filter((c) => !ids.includes(c.id) && !owned.has(c.id) && c.kind !== "PLAN" && c.min_cents <= budget)
-          .sort((a, b) => b.price_cents - a.price_cents).slice(0, 2)
-          .map((c) => ({ ...pub(c), price_for_budget: brl(Math.min(c.price_cents, Math.max(budget, c.min_cents))) }));
-      };
+      const alternatives = (budget: number) => budgetAlternatives(t, budget, ids);
+      const cheaperPack = list.length > 1 ? await cheaperPackFor(t, ids, listPrice) : undefined;
       // 1) apresentação (sem proposta do cliente)
       if (offered == null && !wantsDiscount) {
         const of = await save(listPrice, "PRESENTED", "OFERTA_APRESENTADA", "present");
         return { ok: true, offer_id: of?.id, items: names, price: brl(listPrice), price_reais: reais(listPrice),
           separate_price: bundle && bundle.discount.cents ? brl(bundle.list) : undefined, combo_discount: bundle && bundle.discount.cents ? brl(bundle.discount.cents) : undefined,
-          can_negotiate: floor < listPrice, previously_rejected: rejectedBefore.length ? true : undefined,
+          can_negotiate: floor < listPrice, previously_rejected: rejectedBefore.length ? true : undefined, cheaper_pack_with_these_items: cheaperPack,
           hint: rejectedBefore.length ? "a pessoa já recusou isso há pouco; não insista na mesma oferta sem algo novo" : undefined };
       }
       // 2) pedido de desconto sem valor → primeira contraproposta em degraus
@@ -257,9 +291,9 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       }
       if (v.reason !== "abaixo_do_minimo") return { ok: false, error: v.reason };
       // 4) abaixo do mínimo: orçamento real → alternativas; barganha → contraproposta em degraus
-      const alts = await alternatives(offered!);
       if (budgetOnly) {
-        const of = await save(floor, "NEGOTIATING", "ORCAMENTO_BAIXO", alts.length ? "alternative" : "refuse");
+        const of = await save(floor, "NEGOTIATING", "ORCAMENTO_BAIXO", "refuse");
+        const alts = await alternatives(offered!);
         return { ok: true, offer_id: of?.id, situation: "ORCAMENTO_BAIXO", accept: false, items: names, lowest_for_these_items: brl(floor),
           alternatives_in_budget: alts.length ? alts : undefined,
           hint: alts.length ? "não dá nesse valor; apresente UMA alternativa que cabe no orçamento e espere a decisão" : "não há nada nesse orçamento; diga com carinho, sem pressionar" };
@@ -267,8 +301,9 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const round = (t.s.neg[key] = (t.s.neg[key] || 0) + 1);
       const counter = counterFor(listPrice, floor, round);
       const of = await save(counter, "NEGOTIATING", "CONTRAPROPOSTA", "counter");
+      const alts = counter === floor ? await alternatives(offered!) : [];
       return { ok: true, offer_id: of?.id, situation: "CONTRAPROPOSTA", accept: false, items: names, list_price: brl(listPrice), counter: brl(counter), counter_reais: reais(counter),
-        final: counter === floor, alternatives_in_budget: counter === floor && alts.length ? alts : undefined,
+        final: counter === floor, alternatives_in_budget: alts.length ? alts : undefined,
         hint: counter === floor ? "este é o menor valor possível; se não der, ofereça a alternativa" : "faça a contraproposta com naturalidade" };
     }
     case "build_bundle": {
@@ -503,6 +538,7 @@ ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precis
 
 # VENDA (natural, sem pressão — o servidor decide os valores)
 - Use "commercial_memory" do contexto: oferta em aberto, o que foi recusado, valores aceitos. Não repita uma oferta recusada sem algo novo. Varie as frases; nada de mensagem de vendedor repetida.
+- Cliente diz quanto tem e não dá: apresente direto UMA opção que cabe (a ferramenta devolve) — nunca responda só "quer que eu veja algo mais barato?".
 - Cliente propõe valor → calculate_offer com offered_reais. "Só tenho X" → calculate_offer com offered_reais=X e budget_limit=true; se não der, apresente UMA alternativa que caiba e espere a decisão. Pede desconto sem valor → discount_request=true.
 - Valor acima do preço: cobre só o preço (o sistema já limita).
 - Quer 2+ itens → build_bundle (ou calculate_offer com os itens). Em dúvida entre opções → compare_products.
@@ -552,6 +588,26 @@ async function callOpenAI(key: string, model: string | undefined, messages: any[
   finally { clearTimeout(tm); }
 }
 
+const normW = (x: string) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+async function recordPresented(t: Turn, reply: string) {
+  const ws = t.lead.workspace_id, txt = normW(reply);
+  const generic = new Set(["foto", "fotos", "video", "videos", "pack", "packs", "completo", "completa"]);
+  let n = 0;
+  for (const c of [...new Map((t.shown || []).map((i) => [i.id, i])).values()]) {
+    if (n >= 2) break;
+    const reaisTxt = String(c.price_cents / 100).replace(".", ",");
+    const priceSaid = new RegExp(`(^|[^0-9])${reaisTxt.replace(",", "[,.]")}([^0-9]|$)`).test(txt);
+    const nameSaid = normW(c.name).split(/[^a-z0-9]+/).filter((w) => w.length > 3 && !generic.has(w)).some((w) => txt.includes(w));
+    if (!priceSaid || !nameSaid) continue;
+    if (await openOffer(ws, t.lead.id, [c.id])) continue;
+    const of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, [c], c.price_cents, c.price_cents, "PRESENTED", rulesOf(t.ai));
+    await event(ws, t.lead.id, of.id, "OFERTA_APRESENTADA", "present", null, c.price_cents, { itens: [c.name], via: "resposta" });
+    await setStage(ws, t.lead.id, "OFFER_PRESENTED", "preço apresentado", of.id);
+    await scheduleRecovery(ws, t.lead.id, t.bot.id, of.id, rulesOf(t.ai));
+    n++;
+  }
+}
+
 // ============================================================ ORQUESTRADOR
 export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dry?: boolean; history?: { role: string; content: string }[] } = {}) {
   const dry = !!opts.dry;
@@ -594,6 +650,9 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     await updateMemory(lead.workspace_id, lead.id, { nome });
     if (!lead.name || /^\d+$/.test(lead.name) || lead.name === "Cliente") { await sb.from("leads").update({ name: nome }).eq("workspace_id", lead.workspace_id).eq("id", lead.id); lead.name = nome; }
   }
+  // orçamento dito no texto ("só tenho 12", "tenho 20 reais", "meu orçamento é 15")
+  const bm = text.toLowerCase().match(/(?:s[oó]|apenas|somente)\s+(?:tenho|tenho uns|posso pagar|consigo pagar|posso dar)\s*(?:r\$\s*)?(\d{1,4})|(?:tenho|posso pagar|consigo pagar)\s+(?:s[oó]\s+)?(?:r\$\s*)?(\d{1,4})\s*(?:reais|real|conto|pila)|or[cç]amento\s+(?:[eé]\s+)?(?:de\s+)?(?:r\$\s*)?(\d{1,4})/);
+  if (bm) t.budget = Number(bm[1] || bm[2] || bm[3]) * 100;
   // opt-out dito no texto também é respeitado pelo servidor
   if (!dry && /(n[aã]o (me )?(mand[ae]|envi[ae]) mais( mensage)?|para(r)? de me mandar|pare de (me )?mandar|n[aã]o quero (mais )?receber|me tira (da|dessa) lista)/i.test(text)) await optOut(lead.workspace_id, lead.id);
   const channel = bot.platform === "telegram" ? "Telegram" : "WhatsApp";
@@ -655,6 +714,9 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
 
   if (dry) return { replies, intents, state, action, tools: t.tools, queued: t.queue.length,
     charge: t.s.dryCharge || null, previews: t.s.sent?.length || 0, handoff: did("request_human_support") };
+
+  // Offer Engine: preço de um item mostrado pela busca e citado na resposta = oferta apresentada (registrada)
+  if (!fake && t.shown?.length) await recordPresented(t, replies.join(" "));
 
   // envio: resposta primeiro, depois o que as ferramentas geraram (prévia, QR Code, copia e cola)
   for (const r of replies) await send(bot, lead, { text: r });
