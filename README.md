@@ -11,6 +11,7 @@ Plataforma da D10 Companny para criar agentes de vendas no Telegram e no WhatsAp
 | `supabase/migrations/` | Esquema do banco, na ordem em que foi aplicado |
 | `docs/especificacao.md` | Mapa de módulos, arquitetura e roadmap |
 | `vercel.json` | Configuração de publicação na Vercel |
+| `barberpro/` | BarberPro — app separado (Next.js) de gestão e agendamento para barbearias; ver `barberpro/README.md` |
 
 ## Serviços
 
