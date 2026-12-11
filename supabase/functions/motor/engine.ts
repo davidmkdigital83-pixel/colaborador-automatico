@@ -231,6 +231,7 @@ function openingButtons(agent: any, products: any[]): Btn[] {
 
 // ---------------------------------------------------------------- fluxo: /start
 export async function onStart(bot: Bot, lead: Lead, firstText = "") {
+  if ((lead as any).blocked) return;
   const { agent, products } = await getAgent(bot.workspace_id, bot.agent_id);
   if (!agent) return send(bot, lead, { text: "Este bot ainda não está configurado. Volte em breve! 🙂" });
   if (agent.status && agent.status !== "ativo") return send(bot, lead, { text: "No momento não estamos atendendo por aqui. Volte em breve!" });
@@ -482,7 +483,9 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
   const stop = (maxAfterPix > 0 && s.afterPix > maxAfterPix) || (maxTurns > 0 && s.turns > maxTurns);
   if (stop) {
     await setSession(lead, s);
-    await sb.from("conversations").update({ handler: "encerrado" }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+    const { error: hErr } = await sb.from("conversations").update({ handler: "encerrado" }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+    if (hErr) console.error("encerrar conversa", hErr.message);
+    await agentLog(lead.workspace_id, lead.id, bot.agent_id, "parou_de_responder", true, { motivo: pixPending ? "enrolou apos o pix" : "limite de mensagens", turnos: s.turns, apos_pix: s.afterPix });
     await logMsg(lead, "sistema", pixPending ? "IA parou de responder: Pix gerado e a pessoa seguiu conversando sem pagar." : "IA parou de responder: limite de mensagens sem compra.");
     const bye = (ai.stopText || "").trim() || (pixPending ? "Fico no aguardo do seu pagamento 😉 Assim que cair, te libero na hora." : "Quando decidir, é só me chamar por aqui 😉");
     return send(bot, lead, { text: fill(bye, lead) });
@@ -521,7 +524,8 @@ export async function onAiText(bot: Bot, lead: Lead, text: string) {
     if (out.minor) { // menor de idade: encerra e bloqueia
       await agentLog(lead.workspace_id, lead.id, bot.agent_id, "menor_bloqueado", true, {});
       await sb.from("leads").update({ blocked: true }).eq("workspace_id", lead.workspace_id).eq("id", lead.id);
-      await sb.from("conversations").update({ handler: "encerrado", attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+      const { error: hErr } = await sb.from("conversations").update({ handler: "encerrado", attention: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
+      if (hErr) console.error("encerrar conversa", hErr.message);
       await logMsg(lead, "sistema", "Contato bloqueado: indicou ser menor de idade.");
       await setSession(lead, s);
       return send(bot, lead, { text: "Desculpa, aqui é só para maiores de 18 anos. Se cuida! 🙏" });
@@ -602,6 +606,7 @@ async function reopenOnPayment(ws: string, orderId: string) {
 // o agente espera ela terminar, lê tudo junto e responde uma vez (sem respostas cruzadas ou duplicadas).
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function inbound(bot: Bot, lead: Lead, text: string) {
+  if ((lead as any).blocked) { await logMsg(lead, "lead", text); return; } // contato bloqueado: registra e não responde
   await logMsg(lead, "lead", text);
   await sb.from("lead_inbox").insert({ workspace_id: lead.workspace_id, lead_id: lead.id, text });
   const pending = async () => (await sb.from("lead_inbox").select("id", { count: "exact", head: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false)).count || 0;
