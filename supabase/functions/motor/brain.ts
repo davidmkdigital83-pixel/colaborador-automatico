@@ -22,7 +22,7 @@ type Item = { id: string; kind: string; name: string; description?: string | nul
 type ToolLog = { tool: string; ok: boolean; ms: number; error?: string };
 export type Turn = {
   bot: Bot; lead: Lead; agent: any; products: any[]; ai: any; s: any; sec: any; dry: boolean;
-  queue: Out[]; tools: ToolLog[]; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string;
+  queue: Out[]; tools: ToolLog[]; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string; raisedThisTurn?: boolean;
 };
 
 /** Só para as rotas de teste: força opções do agente para um contato de teste (ex.: modo de preço). */
@@ -205,6 +205,12 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
       hint: list.length > 1 ? `o mínimo é ${brl(rules.freeMin)} por item: ofereça ${brl(floor)} ou menos itens` : `o mínimo é ${brl(floor)}; proponha isso com leveza` };
   }
   const suggested = t.s.free.suggested[key];
+  // cliente firme ("50 mesmo", "só tenho 16", "fecha nos 20", "no máximo 30"): aceita direto, sem tentar subir
+  const firm = new RegExp(`(\\b${offered / 100}\\s*(reais|conto|pila)?\\s*mesmo|s[oó]\\s+(tenho\\s+|posso\\s+)?(uns\\s+)?${offered / 100}\\b|no\\s+m[aá]ximo\\s+${offered / 100}\\b|fecha(r|mos)?\\s+(nos?|em|por)\\s+${offered / 100}\\b|n[aã]o[,.!\\s]+(s[oó]\\s+)?${offered / 100}\\b)`, "i").test(t.userText || "");
+  if (firm) {
+    const of = await save(offered, "ACCEPTED", "ACEITACAO", "accept_firm");
+    return { ok: true, offer_id: of?.id, accept: true, items: names, amount: brl(offered), amount_reais: offered / 100, next: "a pessoa foi firme no valor: aceite e, se ela pediu o Pix, gere com esse valor" };
+  }
   // uma tentativa de subir por negociação (não por item): se já tentou nas últimas 2 h, aceita o valor da pessoa
   const raised = t.s.free.raised[key] ?? (t.s.free.lastRaiseAt && Date.now() - t.s.free.lastRaiseAt < 2 * 3_600_000 ? t.s.free.lastRaise : undefined);
   // já houve uma tentativa de subir (ou a pessoa topou o combo sugerido): aceita o valor dela — não perde a venda
@@ -215,7 +221,7 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
   // primeira proposta: tenta subir UMA vez (ou um combo maior)
   const raise = raiseFor(offered);
   t.s.free.raised[key] = raise;
-  t.s.free.lastRaise = raise; t.s.free.lastRaiseAt = Date.now();
+  t.s.free.lastRaise = raise; t.s.free.lastRaiseAt = Date.now(); t.raisedThisTurn = true;
   const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
   // extras nunca repetem arquivos que já vêm dentro de um pack pedido
   const reqPacks = list.filter((i) => i.kind === "PACK").map((i) => stripId(i.id));
@@ -423,6 +429,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const round = (t.s.neg[key] = (t.s.neg[key] || 0) + 1);
       const counter = counterFor(listPrice, floor, round);
       const of = await save(counter, "NEGOTIATING", "CONTRAPROPOSTA", "counter");
+      t.raisedThisTurn = true;
       const alts = counter === floor ? await alternatives(offered!) : [];
       return { ok: true, offer_id: of?.id, situation: "CONTRAPROPOSTA", accept: false, items: names, list_price: brl(listPrice), counter: brl(counter), counter_reais: reais(counter),
         final: counter === floor, alternatives_in_budget: alts.length ? alts : undefined,
@@ -870,6 +877,12 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     replies = ["Deixa eu conferir uma coisinha aqui e já te respondo 🙏"];
   }
   if (!replies.length) replies = ["Só um instante que já te respondo 🙏"];
+  if (t.raisedThisTurn) {
+    const leak = /(se n[aã]o (rolar|der|topar|puder|quiser)|sen[aã]o[, ]|caso n[aã]o)[^.?!]*(fech|aceit|fica|vejo|consigo|manda|pelo seu|nos? \d+)|aceito (os|o|seus?) |fecha(mos)? (nos|no|em|por) \d+ mesmo|pelo seu valor mesmo/i;
+    const cleaned = replies.map((r) => r.split(/(?<=[.!?])\s+/).filter((x) => !leak.test(x)).join(" ").trim()).filter(Boolean);
+    if (cleaned.join(" ") !== replies.join(" ")) await agentLog(lead.workspace_id, lead.id, bot.agent_id, "resposta_ajustada", true, { motivo: "anunciava que aceitaria menos", antes: replies });
+    if (cleaned.length) replies = cleaned;
+  }
 
   if (dry) return { replies, intents, state, action, tools: t.tools, queued: t.queue.length,
     charge: t.s.dryCharge || null, previews: t.s.sent?.length || 0, handoff: did("request_human_support") };

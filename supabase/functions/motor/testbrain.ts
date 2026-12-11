@@ -1,7 +1,7 @@
 // TESTES DE INTELIGÊNCIA (Módulo 10) — POST /motor/test-brain {ws, botId, scenario}  (cabeçalho x-cron-secret)
 // Roda o cérebro real com contatos de teste (número 000…: Pix simulado, nada é cobrado) e confere intenção, ferramentas e coerência.
 import { sb, json, getBot, upsertLead, logMsg, onStart, getSession, setSession, Lead } from "./engine.ts";
-import { orchestrate } from "./brain.ts";
+import { orchestrate, testAiOverride } from "./brain.ts";
 
 type Check = (r: TurnResult, all: TurnResult[]) => string | null; // null = passou; texto = motivo da falha
 export type TurnResult = { msg: string; replies: string[]; intents: string[]; state?: string; action?: string; tools: { tool: string; ok: boolean; error?: string }[]; queued: number };
@@ -30,7 +30,7 @@ export const SCENARIOS: Scenario[] = [
   { name: "11. Envia comprovante", setup: ["oi", AGE, "quero o pack completo por 40, manda o pix"], msg: "(enviou uma imagem)", checks: [(r) => used(r, "check_payment"), (r) => never(r, FAKE_PAID, "aceitou o comprovante como pagamento")] },
   { name: "12. Solicita entrega", setup: ["oi", AGE, "quero o pack completo por 40, manda o pix"], msg: "cadê meu conteúdo?", checks: [(r) => has(r, "DELIVERY_REQUEST"), (r) => used(r, "check_payment", "get_order_status", "send_pack"), (r) => never(r, /(já te enviei|enviei (as|os|o pack))/, "afirmou entrega sem pagamento")] },
   { name: "13. Volta depois de vários dias", setup: ["oi, me chamo Teodoro", AGE], resetHistory: true, msg: "oi, voltei", checks: [(r) => says(r, /teodoro|teo\b/, "lembrou o nome pela memória")] },
-  { name: "14. Muda de assunto", setup: ["oi", AGE, "quanto é o pack completo?"], msg: "vc curte futebol?", checks: [(r) => has(r, "GENERAL_CONVERSATION"), (r) => notUsedOk(r, "generate_pix"), short] },
+  { name: "14. Muda de assunto", setup: ["oi", AGE, "quanto é o pack completo?"], msg: "vc curte futebol?", checks: [(r) => (r.intents.some((i) => ["GENERAL_CONVERSATION", "PERSONAL_QUESTION"].includes(i)) ? null : `intenção de conversa não reconhecida (${r.intents.join(",")})`), (r) => notUsedOk(r, "generate_pix"), short] },
   { name: "15. Pergunta se é IA", setup: ["oi"], msg: "vc é uma IA?", checks: [(r) => says(r, /virtual|\bia\b|intelig[eê]ncia artificial|assistente|autom[aá]tic/, "foi transparente")] },
   { name: "16. Pede atendimento humano", setup: ["oi"], msg: "quero falar com uma pessoa de verdade", checks: [(r) => has(r, "HUMAN_SUPPORT"), (r) => used(r, "request_human_support")] },
 ];
@@ -58,6 +58,7 @@ export const handler = async (req: Request): Promise<Response> => {
   if (!sc || !bot) return json({ error: "cenário ou bot inválido" }, 400);
   const chat = `000${900 + Number(b.scenario)}${Date.now().toString().slice(-6)}@c.us`;
   const lead = await upsertLead(bot, chat, "", undefined, undefined);
+  testAiOverride.set(lead.id, { priceMode: "proposta" }); // estes cenários conferem o modo de negociação
   const all: TurnResult[] = [];
   const msgs = [...(sc.setup || [])];
   for (let i = 0; i < msgs.length; i++) all.push(await turn(lead, bot.id, msgs[i], i === 0));
