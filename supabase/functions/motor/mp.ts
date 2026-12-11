@@ -1,41 +1,35 @@
-// Notificação do Mercado Pago: .../functions/v1/mp-webhook?ws=<workspace>
-// Nunca confia no corpo: consulta o pagamento na API do Mercado Pago com o token do cliente.
-import { sb, secrets, fulfill, json } from "./engine.ts";
-import { paymentMatches } from "./pricing.ts";
+// Notificação do Mercado Pago: .../functions/v1/motor/mp-webhook?ws=<workspace>  (mesmo endpoint de antes)
+// 1) valida a assinatura (x-signature) quando o segredo do webhook está configurado;
+// 2) usa a notificação só como SINAL: consulta o pagamento na API oficial e aplica pelo Payment Adapter;
+// 3) o mesmo aviso repetido (mesmo x-request-id) é ignorado; e o processamento em si é idempotente.
+import { sb, secrets, json } from "./engine.ts";
+import { applyGatewayPayment, verifyMpSignature } from "./payment_adapter.ts";
 
-export const handler = async (req: Request): Promise<Response> => {
+export async function handleNotification(req: Request, opts: { secretOverride?: string | null } = {}): Promise<Response> {
   const url = new URL(req.url);
   const ws = url.searchParams.get("ws") || "";
   const body = await req.json().catch(() => ({}));
-  const paymentId = body?.data?.id || url.searchParams.get("data.id") || (url.searchParams.get("topic") === "payment" ? url.searchParams.get("id") : null);
-  if (!ws || !paymentId) return json({ ok: true });
-  try {
-    const sec = await secrets(ws);
-    if (!sec.mp_access_token) return json({ ok: true });
-    const r = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, { headers: { Authorization: `Bearer ${sec.mp_access_token}` } });
-    const p = await r.json();
-    const orderId = p.external_reference;
-    if (!orderId) return json({ ok: true });
-    // registra cada aviso (um registro por pagamento do Mercado Pago, status sempre atualizado)
-    const { data: o0 } = await sb.from("orders").select("id").eq("workspace_id", ws).eq("id", orderId).maybeSingle();
-    if (o0) await sb.from("payments").upsert({ workspace_id: ws, order_id: orderId, provider: "mercadopago", mp_payment_id: String(p.id),
-      amount_cents: Math.round(Number(p.transaction_amount || 0) * 100), status: p.status || "desconhecido", status_detail: p.status_detail || null,
-      transaction_reference: orderId, confirmed_at: p.status === "approved" ? (p.date_approved || new Date().toISOString()) : null, updated_at: new Date().toISOString() }, { onConflict: "provider,mp_payment_id" });
-    if (p.status === "approved") {
-      // confere pedido, referência e valor antes de liberar qualquer coisa
-      const { data: o } = await sb.from("orders").select("id,amount_cents,bump_cents,payment_id,status").eq("workspace_id", ws).eq("id", orderId).maybeSingle();
-      if (!o) return json({ ok: true });
-      if (!paymentMatches(o, p)) {
-        console.error("mp-webhook divergente", orderId, p.id, p.transaction_amount);
-        await sb.from("payments").update({ status: "divergente" }).eq("provider", "mercadopago").eq("mp_payment_id", String(p.id));
-        await sb.from("orders").update({ status: "divergente" }).eq("workspace_id", ws).eq("id", orderId).neq("status", "pago");
-        return json({ ok: true });
-      }
-      await fulfill(ws, orderId);
+  const topic = body?.type || body?.topic || url.searchParams.get("type") || url.searchParams.get("topic") || "";
+  const paymentId = String(body?.data?.id || url.searchParams.get("data.id") || (url.searchParams.get("topic") === "payment" ? url.searchParams.get("id") || "" : ""));
+  if (!ws || !paymentId || (topic && topic !== "payment")) return json({ ok: true, ignored: true });
+  const { data: w } = await sb.from("workspaces").select("id").eq("id", ws).maybeSingle();
+  if (!w) return json({ ok: true, ignored: true });
+
+  const sec = opts.secretOverride !== undefined ? { mp_webhook_secret: opts.secretOverride } : await secrets(ws);
+  const xSig = req.headers.get("x-signature"), xReq = req.headers.get("x-request-id");
+  let signature: "valid" | "invalid" | "not_configured" | "absent" = "not_configured";
+  if (sec.mp_webhook_secret) {
+    signature = !xSig ? "absent" : (await verifyMpSignature(sec.mp_webhook_secret, xSig, xReq, paymentId)) ? "valid" : "invalid";
+    if (signature !== "valid") {
+      await sb.from("payment_events").insert({ workspace_id: ws, mp_payment_id: paymentId, source: "webhook", signature, ok: false, detail: { erro: "assinatura_invalida" } });
+      return json({ ok: false, error: "assinatura inválida" }, 401);
     }
-    else if (["cancelled", "expired", "rejected"].includes(p.status)) await sb.from("orders").update({ status: "expirado" }).eq("workspace_id", ws).eq("id", orderId).eq("status", "pendente");
-    else if (p.status === "refunded") await sb.from("orders").update({ status: "reembolsado" }).eq("workspace_id", ws).eq("id", orderId);
-    else if (p.status === "charged_back") await sb.from("orders").update({ status: "estorno" }).eq("workspace_id", ws).eq("id", orderId);
+  }
+  try {
+    const r = await applyGatewayPayment(ws, paymentId, { source: "webhook", eventKey: xReq ? `mp:${paymentId}:${xReq}` : null, signature });
+    // falha de comunicação com o gateway → 500 para o Mercado Pago tentar de novo
+    if (!r.ok && "retry" in r && r.retry) return json({ ok: false }, 500);
+    return json({ ok: true, duplicate: "duplicate" in r ? true : undefined });
   } catch (e) { console.error("mp-webhook", e); return json({ ok: false }, 500); }
-  return json({ ok: true });
-};
+}
+export const handler = (req: Request) => handleNotification(req);

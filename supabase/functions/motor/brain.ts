@@ -5,7 +5,7 @@
 import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
 import { prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } from "./content.ts";
 import { listContents, priceOf, selectContent, getContent, publicView, getPackDetails, getContentPreview, previewFor, isAvailable, packFiles, stripId, Kind } from "./catalog.ts";
-import { paymentMatches } from "./pricing.ts";
+import { createPayment, getPaymentStatus, getPaymentDetails, cancelPayment, renewalCheck } from "./payment_adapter.ts";
 import { rulesOf, calculateBundlePrice, validateOffer, counterFor, keyOf, upsertOffer, openOffer, recentlyRejected, event, setStage, ownedIds, cleanCombination,
   upsellFor, scheduleRecovery, schedulePayReminder, optOut, commercialMemory, raiseFor, surpriseSelection, Rules } from "./sales.ts";
 import { identityOf, identityBlock, responseRules } from "./identity.ts";
@@ -117,6 +117,9 @@ export const TOOL_SPECS = [
   { name: "generate_pix", description: "Cria o pedido e o Pix. amount_reais em REAIS (ex.: 30 para R$ 30,00). No modo valor livre, surprise=true (sem item_ids) gera o Pix de 'algo à altura do valor' — o sistema escolhe os conteúdos. SOMENTE depois que a pessoa aceitou claramente os itens e o valor. O valor tem que ser o preço (ou combo) ou um valor aprovado por calculate_offer. Se já houver Pix pendente dos mesmos itens, reenvia o mesmo (sem nova cobrança).", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, amount_reais: { type: "number" }, surprise: { type: "boolean" }, query: { type: "string", description: "no surpresa: o tipo de conteúdo que a pessoa quer" } }, required: ["amount_reais"] } },
   { name: "resend_pix", description: "Reenvia o Pix copia e cola do pedido pendente.", parameters: { type: "object", properties: {} } },
   { name: "check_payment", description: "Consulta o pagamento no sistema financeiro. Use quando a pessoa disser que pagou ou mandar comprovante. Só o resultado desta ferramenta confirma pagamento.", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
+  { name: "get_payment_details", description: "Dados da cobrança PIX do pedido (status financeiro, valor, validade).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
+  { name: "cancel_payment", description: "Cancela no Mercado Pago o PIX pendente (quando a pessoa desistiu antes de pagar).", parameters: { type: "object", properties: { order_id: { type: "string" }, reason: { type: "string" } } } },
+  { name: "renew_pix", description: "Gera um novo PIX para um pedido cujo PIX expirou ou foi cancelado (mesmos itens e valor, depois de validar).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
   { name: "get_order_status", description: "Situação de um pedido (pagamento e entregas).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
   { name: "send_photo", description: "Reenvia as fotos de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" } }, required: ["order_id"] } },
   { name: "send_video", description: "Reenvia os vídeos de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" } }, required: ["order_id"] } },
@@ -256,13 +259,12 @@ async function freeSurprisePix(t: Turn, args: any) {
   await setStage(ws, t.lead.id, "OFFER_ACCEPTED", "aceitou valor surpresa", of.id);
   await cancelJobs(ws, "lembrete", "leadId", t.lead.id);
   await cancelJobs(ws, "retomada", "leadId", t.lead.id);
-  t.s.pending = { custom: { items: ids, amount, description: "Conteúdo exclusivo", resolved: sel.items.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: Math.min(i.price_cents, amount) })) }, bumps: [], idx: 99, via: "chat" };
-  const pr = await createPix(t.bot, t.lead, t.agent, t.products, t.s, { queue: t.queue });
-  if (pr.error) return { ok: false, error: pr.error, hint: "diga que vai verificar e já volta" };
-  await sb.from("offers").update({ order_id: pr.orderId }).eq("id", of.id);
-  await schedulePayReminder(ws, t.lead.id, t.bot.id, pr.orderId!, rules);
+  const pr = await createPayment({ bot: t.bot, lead: t.lead, agent: t.agent, products: t.products, s: t.s, queue: t.queue, offerId: of.id, amount, description: "Conteúdo exclusivo",
+    items: sel.items.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: Math.min(i.price_cents, amount) })) });
+  if (!pr.ok) return { ok: false, error: pr.error, hint: "diga que vai verificar e já volta" };
+  await schedulePayReminder(ws, t.lead.id, t.bot.id, pr.payment.order_id, rules);
   t.s.lastOffer = { items: ids, amount, accepted: true, surprise: true };
-  return { ok: true, order_id: pr.orderId, amount: brl(amount), contents: sel.items.length, pix_sent_after_your_message: true,
+  return { ok: true, order_id: pr.payment.order_id, payment_status: pr.payment.payment_status, amount: brl(amount), contents: sel.items.length, pix_sent_after_your_message: true,
     hint: "NÃO diga quais conteúdos são: diga que vai mandar algo à altura do valor assim que o pagamento cair. Pagamento ainda NÃO confirmado." };
 }
 
@@ -488,13 +490,13 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       await cancelJobs(ws, "retomada", "leadId", t.lead.id);
       let pendingOrder: string | undefined;
       if (d === "cancel") {
-        // o Pix já gerado não é apagado (o motor de pagamentos não é alterado); só param os lembretes dele
+        // cancela no Mercado Pago o PIX pendente (pelo Payment Adapter) e para os lembretes
         const { data: ords } = await sb.from("orders").select("id").eq("workspace_id", ws).eq("lead_id", t.lead.id).eq("status", "pendente");
-        for (const o of ords || []) { await cancelJobs(ws, "recuperacao", "orderId", o.id); pendingOrder = o.id; }
+        for (const o of ords || []) { await cancelJobs(ws, "recuperacao", "orderId", o.id); const c = await cancelPayment(ws, t.lead.id, o.id, "cliente desistiu"); if (!c.ok) pendingOrder = o.id; }
       }
       await setStage(ws, t.lead.id, "LOST", d === "cancel" ? "desistiu antes de pagar" : "recusou a oferta", of?.id);
       return { ok: true, recorded: d === "cancel" ? "cancelado" : "recusado", offer_id: of?.id,
-        note: pendingOrder ? "o Pix já gerado não será cobrado se não for pago; ele expira sozinho e não haverá mais lembretes" : undefined,
+        note: pendingOrder ? "não consegui cancelar o Pix agora; ele expira sozinho e não haverá mais lembretes" : undefined,
         hint: "respeite a decisão; não ofereça de novo agora" };
     }
     case "set_contact_preference": {
@@ -551,13 +553,14 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       await cancelJobs(ws, "lembrete", "leadId", t.lead.id);
       await cancelJobs(ws, "retomada", "leadId", t.lead.id);
       await sb.from("leads").update({ saw_offer: true }).eq("workspace_id", ws).eq("id", t.lead.id);
-      t.s.pending = { custom: { items: ids, amount: amt, resolved: list.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: i.price_cents })) }, bumps: [], idx: 99, via: "chat" };
-      const pr = await createPix(t.bot, t.lead, t.agent, t.products, t.s, { queue: t.queue });
-      if (pr.error) return { ok: false, error: pr.error, hint: "diga que vai verificar e já volta; a equipe foi avisada" };
-      await sb.from("offers").update({ order_id: pr.orderId }).eq("id", of.id);
-      await schedulePayReminder(ws, t.lead.id, t.bot.id, pr.orderId!, rules);
+      // Payment Adapter: confere oferta aceita, cliente, itens e valor; gera o PIX pelo motor existente e registra o evento financeiro
+      const pr = await createPayment({ bot: t.bot, lead: t.lead, agent: t.agent, products: t.products, s: t.s, queue: t.queue, offerId: of.id, amount: amt,
+        items: list.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: i.price_cents })) });
+      if (!pr.ok) return { ok: false, error: pr.error, hint: "diga que vai verificar e já volta; a equipe foi avisada" };
+      await schedulePayReminder(ws, t.lead.id, t.bot.id, pr.payment.order_id, rules);
       t.s.lastOffer = { items: ids, amount: amt, accepted: true };
-      return { ok: true, order_id: pr.orderId, offer_id: of.id, amount: brl(amt), pix_sent_after_your_message: true, note: "pedido criado; pagamento ainda NÃO confirmado" };
+      return { ok: true, order_id: pr.payment.order_id, offer_id: of.id, amount: brl(amt), payment_status: pr.payment.payment_status, expires_at: pr.payment.expiration_date,
+        pix_sent_after_your_message: true, note: "pedido criado; pagamento ainda NÃO confirmado" };
     }
     case "resend_pix": {
       const o = await orderFor(t);
@@ -566,26 +569,45 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       return { ok: true, order_id: o.id, amount: brl(o.amount_cents + (o.bump_cents || 0)) };
     }
     case "check_payment": {
-      const o = await orderFor(t, args.order_id);
-      if (!o) return { ok: true, status: "NO_ORDER" };
-      if (o.status === "pago") return { ok: true, status: "PAID", order_id: o.id, delivered: true };
-      if (o.status === "divergente") return { ok: true, status: "PAYMENT_MISMATCH", hint: "chame a equipe" };
-      if (o.status !== "pendente") return { ok: true, status: "NOT_PAID", order_state: o.status };
-      // consulta real no Mercado Pago (caso o aviso automático ainda não tenha chegado)
-      if (!String(o.payment_id || "").startsWith("teste_") && t.sec.mp_access_token) {
-        try {
-          const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 10_000);
-          const r = await fetch(`https://api.mercadopago.com/v1/payments/${o.payment_id}`, { headers: { Authorization: `Bearer ${t.sec.mp_access_token}` }, signal: ctrl.signal });
-          clearTimeout(tm);
-          const p = await r.json();
-          if (p.status === "approved" && paymentMatches(o, p)) {
-            if (!t.dry) await fulfill(ws, o.id); // mesma rotina do aviso automático (idempotente)
-            return { ok: true, status: "PAID", order_id: o.id, just_confirmed: true, delivered: true };
-          }
-          return { ok: true, status: "PENDING", provider_status: p.status || "desconhecido" };
-        } catch { return { ok: false, error: "consulta_indisponivel", hint: "diga que vai conferir e que a liberação é automática quando o pagamento cair" }; }
-      }
-      return { ok: true, status: "PENDING", note: "pagamento ainda não identificado; a liberação é automática quando cair" };
+      // status real (reconsulta o gateway quando ainda não está aprovado); comprovante/“já paguei” não confirma nada
+      if (t.dry) return { ok: true, simulated: true, payment_status: "PENDING" };
+      const r = await getPaymentStatus(ws, t.lead.id, args.order_id ? String(args.order_id) : undefined, true);
+      if (!r.ok) return { ok: true, status: "NO_ORDER" };
+      return { ok: true, order_id: r.order_id, payment_status: r.payment_status, status: r.payment_status === "APPROVED" ? "PAID" : r.payment_status,
+        amount: brl(r.amount), delivered_files: r.delivery.sent, total_files: r.delivery.total, gateway_unavailable: r.gateway_unavailable || undefined,
+        say: r.customer_message, hint: r.payment_status === "APPROVED" ? "pagamento confirmado; a entrega é automática (pode estar em andamento)" : r.payment_status === "EXPIRED" ? "ofereça gerar outro (renew_pix)" : undefined };
+    }
+    case "get_payment_details": {
+      if (t.dry) return { ok: true, simulated: true };
+      const d = await getPaymentDetails(ws, t.lead.id, args.order_id ? String(args.order_id) : undefined);
+      if (!d.ok) return { ok: false, error: d.error };
+      return { ok: true, order_id: d.payment.order_id, payment_status: d.payment.payment_status, amount: brl(d.payment.amount), expires_at: d.payment.expiration_date,
+        transaction_reference: d.payment.transaction_reference, confirmed_at: d.payment.confirmed_at || undefined };
+    }
+    case "cancel_payment": {
+      if (t.dry) return { ok: true, simulated: true };
+      const r = await cancelPayment(ws, t.lead.id, args.order_id ? String(args.order_id) : undefined, String(args.reason || ""));
+      if (r.ok) { await cancelJobs(ws, "retomada", "leadId", t.lead.id); }
+      return { ...r, hint: r.ok ? "cobrança cancelada no Mercado Pago; nada será cobrado" : r.payment_status === "APPROVED" ? "o pagamento já tinha sido aprovado; não dá para cancelar — a entrega segue" : "não foi possível cancelar agora; diga que vai verificar" };
+    }
+    case "renew_pix": {
+      // cobrança vencida/cancelada → novo PIX com os mesmos itens e valor, depois de validar o pedido
+      const g = needAge(t); if (g) return g;
+      if (t.dry) return { ok: true, simulated: true };
+      const chk = await renewalCheck(ws, t.lead.id, args.order_id ? String(args.order_id) : undefined);
+      if (!chk.ok) return chk;
+      const cat = await catalogOf(t);
+      const owned = await ownedIds(ws, t.lead.id);
+      const items = chk.items.map((i) => cat.find((c) => c.id === i.id)).filter(Boolean) as Item[];
+      if (items.length !== chk.items.length) return { ok: false, error: "item_indisponivel", hint: "algum item saiu de venda; ofereça outra opção" };
+      if (items.some((i) => owned.has(i.id))) return { ok: false, error: "ja_adquirido" };
+      const rules = rulesOf(t.ai);
+      const of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, items, items.reduce((a, i) => a + i.price_cents, 0), chk.amount, "ACCEPTED", rules, { type: items.length > 1 ? "BUNDLE" : undefined });
+      await event(ws, t.lead.id, of.id, "ACEITACAO", "renew", null, chk.amount, { pedido_anterior: chk.order.id });
+      const pr = await createPayment({ bot: t.bot, lead: t.lead, agent: t.agent, products: t.products, s: t.s, queue: t.queue, offerId: of.id, amount: chk.amount, source: "renew",
+        items: items.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: i.price_cents })) });
+      if (!pr.ok) return { ok: false, error: pr.error };
+      return { ok: true, order_id: pr.payment.order_id, previous_order: chk.order.id, amount: brl(chk.amount), pix_sent_after_your_message: true };
     }
     case "get_order_status": {
       const o = await orderFor(t, args.order_id);
@@ -654,7 +676,8 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 - Preços, prévias, pedidos, Pix, pagamentos e entregas: SEMPRE pelas ferramentas. Nunca invente preço, item, desconto, status de pagamento ou entrega.
 - Fale de produtos só depois de search_content (ou search_photos / search_videos / search_packs). Descreva só o que a ferramenta devolveu: nunca invente arquivos, cenas ou descrições. O que vem num pack: get_pack_details. Para preço ou proposta do cliente, use calculate_offer e siga o resultado (aceitar ou contrapropor exatamente o valor retornado).
 - Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. O QR Code e o copia e cola são enviados pelo sistema logo depois da sua mensagem — não escreva código Pix.
-- "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado. Nunca diga que liberou ou entregou sem confirmação.
+- "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado (use a frase "say" como base). Nunca diga que o dinheiro chegou sem payment_status APPROVED. Pagamento aprovado não significa entrega concluída.
+- PIX expirado/cancelado e a pessoa ainda quer → renew_pix. Desistiu antes de pagar → register_decision cancel (cancela o PIX).
 - Entregas só de pedidos pagos (send_photo / send_video / send_pack). Prévias só pela get_content_preview.
 - Se uma ferramenta falhar, não finja sucesso e não explique o erro técnico para a pessoa: corrija e tente de novo, ou diga com naturalidade que vai verificar.
 - A liberação do conteúdo é AUTOMÁTICA quando o pagamento cai: não peça para a pessoa avisar nem para mandar comprovante (comprovante não libera nada).

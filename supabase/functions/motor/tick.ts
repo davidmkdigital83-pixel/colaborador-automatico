@@ -1,6 +1,7 @@
 // Fila do motor — chamada a cada minuto pelo pg_cron (cabeçalho x-cron-secret)
 import { runDeliveries } from "./content.ts";
 import { canRecover, recoveryText, rulesOf, event, expireOffers } from "./sales.ts";
+import { reconcilePayments } from "./payment_adapter.ts";
 import { sb, json, getBot, getAgent, getSession, setSession, send, fill, brl, productButtons, createPix, tgCall, evo, waRaw, mediaUrls, toTelegramHtml, Lead, Bot } from "./engine.ts";
 
 const DAY = 86_400_000;
@@ -24,6 +25,7 @@ export const handler = async (req: Request): Promise<Response> => {
     await subscriptions(count);
     await retryDeliveries(count);
     await expireOffers(count);
+    await reconcilePayments(count);
     // 3) posts e mailings agendados
     await scheduled(count);
   } catch (e) { console.error("tick", e); }
