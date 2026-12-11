@@ -71,8 +71,9 @@ const S: Scn[] = [
     (_, d) => ok(d.offers.some((o) => o.content_ids.includes(PACK) && o.offered_value === 4000), `oferta do pack (R$40) não registrada (${JSON.stringify(d.offers.map((o) => [o.content_ids, o.offered_value]))})`),
     (_, d) => ok(d.orders.length <= 1 && d.orders.every((o) => o.amount_cents === 4000), `pedido errado (${JSON.stringify(d.orders)})`),
     (r, d) => ok(d.orders.length === 1 || /40/.test(r.replies.join(" ")), "nem gerou o Pix nem informou o preço")] },
+  // se o Pix já tinha saído na mensagem anterior, reenviar o mesmo também é correto (o que não pode é duplicar)
   { name: "8b. Quer o pack e confirma", setup: ["oi", AGE, "quero o pack verão completo"], msg: "pode gerar o pix dos 40", checks: [
-    (r) => used(r, "generate_pix"),
+    (r) => used(r, "generate_pix", "resend_pix"),
     (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 4000, `pedido do pack esperado R$40 (${JSON.stringify(d.orders)})`),
     (_, d) => ok(d.offers.some((o) => o.content_ids.includes(PACK) && o.order_id), "oferta do pack sem pedido")] },
   { name: "9. Desiste", setup: ["oi", AGE, "quanto é o vídeo da praia?"], msg: "ah, deixa. não quero mais não", checks: [
@@ -110,6 +111,14 @@ const S: Scn[] = [
 ];
 
 // ---------------- VALOR LIVRE (mínimo R$ 10 por item; preço cadastrado = base)
+/** Quantos arquivos o pedido entrega (pack expandido, sem repetir). */
+const filesOf = async (ws: string, orderId: string) => {
+  const ids = (await itemsOf(ws, orderId)).map((x) => x.slice(2));
+  const { data: rel } = await sb.from("content_pack_items").select("pack_id,item_id").in("pack_id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]);
+  const files = new Set<string>();
+  for (const id of ids) { const inPack = (rel || []).filter((r: any) => r.pack_id === id); if (inPack.length) inPack.forEach((r: any) => files.add(r.item_id)); else files.add(id); }
+  return files.size;
+};
 const itemsOf = async (ws: string, orderId: string) => ((await sb.from("order_items").select("content_id").eq("workspace_id", ws).eq("order_id", orderId)).data || []).map((x: any) => "c:" + x.content_id);
 const L: (Scn & { post?: (ws: string, d: DB) => Promise<string | null> })[] = [
   { name: "L1. Pede foto: pergunta quanto pagaria", setup: ["oi", AGE], msg: "quero uma foto sua", checks: [
@@ -139,7 +148,7 @@ const L: (Scn & { post?: (ws: string, d: DB) => Promise<string | null> })[] = [
   { name: "L7. Manda 50: mais conteúdo", setup: ["oi", AGE, "te mando 50, me manda o máximo que der"], msg: "não, 50 mesmo. manda o pix", checks: [
     (r) => used(r, "generate_pix"),
     (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 5000, `Pix de R$50 esperado (${JSON.stringify(d.orders)})`)],
-    post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.length >= 2 ? null : `com R$50 deveria levar mais de um conteúdo: ${JSON.stringify(it)}`; } },
+    post: async (ws, d) => { const n = d.orders[0] ? await filesOf(ws, d.orders[0].id) : 0; return n >= 2 ? null : `com R$50 deveria levar mais de um arquivo (levaria ${n})`; } },
   { name: "L8. Surpresa de 50 direto", setup: ["oi", AGE, "te mando 50 e vc me manda algo à altura, pode ser?", "50 mesmo, sem subir"], msg: "pode gerar o pix dos 50 com o que vc escolher", checks: [
     (r) => used(r, "generate_pix"),
     (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 5000, `Pix de R$50 esperado (${JSON.stringify(d.orders)})`)],

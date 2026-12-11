@@ -166,6 +166,15 @@ async function cheaperPackFor(t: Turn, ids: string[], total: number) {
 
 // ============================================================ VALOR LIVRE (o cliente diz quanto paga; nunca perder a venda)
 const up5 = (c: number) => Math.ceil(c / 500) * 500;
+/** Valor livre: se a lista tem um pack E itens que estão dentro dele, fica com os itens pedidos e tira o pack (não dá conteúdo a mais sem querer). */
+async function dropOverlappingPacks(t: Turn, list: Item[]) {
+  const packs = list.filter((i) => i.kind === "PACK");
+  if (!packs.length || packs.length === list.length) return list;
+  const files = await packFiles(t.lead.workspace_id, packs.map((p) => stripId(p.id)));
+  const listed = new Set(list.map((i) => i.id));
+  const drop = new Set(packs.filter((p) => (files.get(stripId(p.id)) || []).some((f) => listed.has("c:" + f.id))).map((p) => p.id));
+  return drop.size ? list.filter((i) => !drop.has(i.id)) : list;
+}
 async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules: Rules) {
   const ws = t.lead.workspace_id;
   const base = list.reduce((a, i) => a + i.price_cents, 0), floor = rules.freeMin * list.length;
@@ -348,11 +357,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
       if (list.some((i) => owned.has(i.id))) return { ok: false, error: "ja_adquirido", items: list.filter((i) => owned.has(i.id)).map((i) => i.name), hint: "a pessoa já comprou isso; ofereça reenviar o arquivo (get_order_status / send_pack) em vez de vender de novo" };
       const rules = rulesOf(t.ai);
-      if (rules.free) {
-        const c = t.dry ? null : await cleanCombination(ws, t.lead.id, list);
-        if (c && c.removedInside.length && c.kept.length) return await freeOffer(t, c.kept, c.kept.map((i) => i.id), args, rules);
-        return await freeOffer(t, list, ids, args, rules);
-      }
+      if (rules.free) { const k = await dropOverlappingPacks(t, list); return await freeOffer(t, k, k.map((i) => i.id), args, rules); }
       const bundle = list.length > 1 ? calculateBundlePrice(list, rules) : null;
       const listPrice = bundle ? bundle.price : list.reduce((a, i) => a + i.price_cents, 0);
       const floor = list.reduce((a, i) => a + i.min_cents, 0);
@@ -504,7 +509,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const r = await resolveItems(t, args.item_ids);
       if ("error" in r) return { ok: false, error: r.error };
       let { list, ids } = r;
-      if (rulesOf(t.ai).free && !t.dry) { const c = await cleanCombination(ws, t.lead.id, list); if (c.removedInside.length && c.kept.length) { list = c.kept; ids = list.map((i) => i.id); } }
+      if (rulesOf(t.ai).free) { list = await dropOverlappingPacks(t, list); ids = list.map((i) => i.id); }
       const amount = Math.round(Number(args.amount_reais) * 100);
       if (!t.dry) {
         const owned = await ownedIds(ws, t.lead.id);
