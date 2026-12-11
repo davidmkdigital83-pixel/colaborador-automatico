@@ -104,7 +104,7 @@ export const TOOL_SPECS = [
   { name: "get_upsell", description: "Depois de uma compra CONFIRMADA, sugere até 3 conteúdos complementares que a pessoa ainda não tem. Só use se a conversa permitir (pessoa satisfeita, interessada); nunca logo após uma recusa.", parameters: { type: "object", properties: {} } },
   { name: "register_decision", description: "Registra a decisão do cliente sobre a oferta: 'reject' (não quer), 'thinking' (vai pensar), 'cancel' (desistiu depois de pedir o Pix, antes de pagar).", parameters: { type: "object", properties: { decision: { type: "string", enum: ["reject", "thinking", "cancel"] }, reason: { type: "string" } }, required: ["decision"] } },
   { name: "set_contact_preference", description: "Use quando a pessoa pedir para não receber mais mensagens (stop_messages=true) ou voltar a receber (false).", parameters: { type: "object", properties: { stop_messages: { type: "boolean" } }, required: ["stop_messages"] } },
-  { name: "generate_pix", description: "Cria o pedido e o Pix. SOMENTE depois que a pessoa aceitou claramente os itens e o valor. O valor tem que ser o preço (ou combo) ou um valor aprovado por calculate_offer. Se já houver Pix pendente dos mesmos itens, reenvia o mesmo (sem nova cobrança).", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, amount_reais: { type: "number" } }, required: ["item_ids", "amount_reais"] } },
+  { name: "generate_pix", description: "Cria o pedido e o Pix. amount_reais em REAIS (ex.: 30 para R$ 30,00). SOMENTE depois que a pessoa aceitou claramente os itens e o valor. O valor tem que ser o preço (ou combo) ou um valor aprovado por calculate_offer. Se já houver Pix pendente dos mesmos itens, reenvia o mesmo (sem nova cobrança).", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, amount_reais: { type: "number" } }, required: ["item_ids", "amount_reais"] } },
   { name: "resend_pix", description: "Reenvia o Pix copia e cola do pedido pendente.", parameters: { type: "object", properties: {} } },
   { name: "check_payment", description: "Consulta o pagamento no sistema financeiro. Use quando a pessoa disser que pagou ou mandar comprovante. Só o resultado desta ferramenta confirma pagamento.", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
   { name: "get_order_status", description: "Situação de um pedido (pagamento e entregas).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
@@ -413,28 +413,31 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const rules = rulesOf(t.ai);
       const bundle = list.length > 1 ? calculateBundlePrice(list, rules) : null;
       const listPrice = bundle ? bundle.price : list.reduce((a, i) => a + i.price_cents, 0);
-      const v = validateOffer(list, amount, listPrice);
+      // a IA às vezes manda centavos no campo de reais (ex.: 3000 para R$ 30): se bater exatamente com um valor válido em centavos, corrige
+      let amt = amount;
+      if (amt > listPrice && Number.isInteger(Number(args.amount_reais)) && Number(args.amount_reais) <= listPrice && Number(args.amount_reais) >= list.reduce((a, i) => a + i.min_cents, 0)) amt = Number(args.amount_reais);
+      const v = validateOffer(list, amt, listPrice);
       if (!v.valid) return { ok: false, error: v.reason, hint: "use calculate_offer com a proposta da pessoa" };
-      if (amount > listPrice) return { ok: false, error: "acima_do_preco", hint: `o preço é ${brl(listPrice)}` };
+      if (amt > listPrice) return { ok: false, error: "acima_do_preco", hint: `o preço é ${brl(listPrice)}` };
       // a oferta precisa existir e ter esse valor (preço cheio é aceito direto)
       let of = t.dry ? null : await openOffer(ws, t.lead.id, ids);
-      const approvedBySession = t.s.lastOffer && keyOf(t.s.lastOffer.items) === keyOf(ids) && t.s.lastOffer.amount === amount;
-      if (amount !== listPrice && !(of && of.offered_value === amount) && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: "valide o valor com calculate_offer antes" };
-      if (t.dry) { t.s.dryCharge = { items: ids, amount: amount / 100 }; return { ok: true, simulated: true, order_id: "teste", amount: brl(amount) }; }
-      if (!of) of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, list, listPrice, amount, "ACCEPTED", rules, { type: bundle ? "BUNDLE" : undefined });
-      else if (of.offer_status !== "ACCEPTED") await sb.from("offers").update({ offer_status: "ACCEPTED", offered_value: amount }).eq("id", of.id);
-      await event(ws, t.lead.id, of.id, "ACEITACAO", "order", null, amount, { itens: list.map((i) => i.name) });
+      const approvedBySession = t.s.lastOffer && keyOf(t.s.lastOffer.items) === keyOf(ids) && t.s.lastOffer.amount === amt;
+      if (amt !== listPrice && !(of && of.offered_value === amt) && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: "valide o valor com calculate_offer antes" };
+      if (t.dry) { t.s.dryCharge = { items: ids, amount: amt / 100 }; return { ok: true, simulated: true, order_id: "teste", amount: brl(amt) }; }
+      if (!of) of = await upsertOffer(ws, t.lead.id, t.bot.agent_id || null, list, listPrice, amt, "ACCEPTED", rules, { type: bundle ? "BUNDLE" : undefined });
+      else if (of.offer_status !== "ACCEPTED") await sb.from("offers").update({ offer_status: "ACCEPTED", offered_value: amt }).eq("id", of.id);
+      await event(ws, t.lead.id, of.id, "ACEITACAO", "order", null, amt, { itens: list.map((i) => i.name) });
       await setStage(ws, t.lead.id, "OFFER_ACCEPTED", "aceitou a oferta", of.id);
       await cancelJobs(ws, "lembrete", "leadId", t.lead.id);
       await cancelJobs(ws, "retomada", "leadId", t.lead.id);
       await sb.from("leads").update({ saw_offer: true }).eq("workspace_id", ws).eq("id", t.lead.id);
-      t.s.pending = { custom: { items: ids, amount, resolved: list.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: i.price_cents })) }, bumps: [], idx: 99, via: "chat" };
+      t.s.pending = { custom: { items: ids, amount: amt, resolved: list.map((i) => ({ id: i.id, name: i.name, kind: i.kind, price_cents: i.price_cents })) }, bumps: [], idx: 99, via: "chat" };
       const pr = await createPix(t.bot, t.lead, t.agent, t.products, t.s, { queue: t.queue });
       if (pr.error) return { ok: false, error: pr.error, hint: "diga que vai verificar e já volta; a equipe foi avisada" };
       await sb.from("offers").update({ order_id: pr.orderId }).eq("id", of.id);
       await schedulePayReminder(ws, t.lead.id, t.bot.id, pr.orderId!, rules);
-      t.s.lastOffer = { items: ids, amount, accepted: true };
-      return { ok: true, order_id: pr.orderId, offer_id: of.id, amount: brl(amount), pix_sent_after_your_message: true, note: "pedido criado; pagamento ainda NÃO confirmado" };
+      t.s.lastOffer = { items: ids, amount: amt, accepted: true };
+      return { ok: true, order_id: pr.orderId, offer_id: of.id, amount: brl(amt), pix_sent_after_your_message: true, note: "pedido criado; pagamento ainda NÃO confirmado" };
     }
     case "resend_pix": {
       const o = await orderFor(t);
@@ -533,7 +536,7 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 - Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. O QR Code e o copia e cola são enviados pelo sistema logo depois da sua mensagem — não escreva código Pix.
 - "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado. Nunca diga que liberou ou entregou sem confirmação.
 - Entregas só de pedidos pagos (send_photo / send_video / send_pack). Prévias só pela get_content_preview.
-- Se uma ferramenta falhar, não finja sucesso: diga com naturalidade que vai verificar.
+- Se uma ferramenta falhar, não finja sucesso e não explique o erro técnico para a pessoa: corrija e tente de novo, ou diga com naturalidade que vai verificar.
 - A liberação do conteúdo é AUTOMÁTICA quando o pagamento cai: não peça para a pessoa avisar nem para mandar comprovante (comprovante não libera nada).
 - Gostos e opiniões pessoais que não estão na sua identidade (time, música, comida…): não invente; responda de leve sem se comprometer e devolva a pergunta.
 - Não presuma o gênero da pessoa (evite "tranquila/tranquilo", "querida/querido") até ela deixar claro.
