@@ -136,6 +136,7 @@ export async function applyGatewayPayment(ws: string, paymentId: string, ctx: { 
   } else if (fin === "REFUNDED") {
     await sb.from("orders").update({ status: p.status === "charged_back" ? "estorno" : "reembolsado" }).eq("workspace_id", ws).eq("id", o.id).eq("status", "pago");
   }
+  if (!(ctx.source === "reconcile" && transition === "sem_mudanca")) // reconsulta sem novidade não polui o log (last_checked_at já registra)
   await logEvent({ workspace_id: ws, order_id: o.id, mp_payment_id: String(p.id), source: ctx.source, signature: ctx.signature || null, gateway_status: p.status,
     status_before: before?.financial_status || null, status_after: transition === "bloqueada" ? before?.financial_status : fin, amount_cents: amount, ok: transition !== "bloqueada" && fin !== "ERROR",
     detail: { transicao: transition, valor_confere: matches, entrega: delivery || null } });
