@@ -3,7 +3,8 @@
 // (validadas no servidor) → resposta final escrita JÁ com o resultado das ferramentas → envio → registro → memória.
 // A IA nunca confirma algo que uma ferramenta não confirmou: o resultado das ferramentas chega antes da resposta.
 import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
-import { searchContent, getContentDetails, nextPreview, prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory, Content } from "./content.ts";
+import { prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } from "./content.ts";
+import { listContents, priceOf, selectContent, getContent, publicView, getPackDetails, getContentPreview, previewFor, isAvailable, Kind } from "./catalog.ts";
 import { validateCharge, paymentMatches } from "./pricing.ts";
 import { identityOf, identityBlock, responseRules } from "./identity.ts";
 
@@ -28,8 +29,9 @@ async function catalogOf(t: Turn): Promise<Item[]> {
   const ai = t.ai;
   const legacy = t.products.filter((p) => (p.kind === "plan" ? (ai.allowPlans || [p.id]).includes(p.id) : (ai.allowPacks || [p.id]).includes(p.id)))
     .map((p) => ({ id: p.id, kind: p.kind === "plan" ? "PLAN" : "PRODUCT", name: p.name, description: p.description, price_cents: p.price_cents, min_cents: floorFor(ai, p) }));
-  const inv = (await searchContent(t.lead.workspace_id, t.bot.agent_id || null)).map((c) => ({ id: "c:" + c.id, kind: c.kind, name: c.name,
-    description: c.description, price_cents: c.price_cents, min_cents: c.min_price_cents, files: c.files }));
+  // Pricing Engine: preço vigente (promoção autorizada conta) e mínimo cadastrado; nada é alterado no banco pela IA
+  const inv = (await listContents(t.lead.workspace_id, { agentId: t.bot.agent_id || null })).map((c) => ({ id: "c:" + c.id, kind: c.kind, name: c.name,
+    description: c.description, price_cents: priceOf(c).current, min_cents: priceOf(c).minimum, files: c.files }));
   t.catalog = [...inv, ...legacy];
   return t.catalog;
 }
@@ -83,9 +85,13 @@ const needAge = (t: Turn) => (t.ai.adult && !t.s.ageOk ? { ok: false, error: "ag
 
 export const TOOL_SPECS = [
   { name: "register_age", description: "Registra a idade que a pessoa informou ou confirmou (ex.: 'tenho 25', 'sou maior'). Obrigatório antes de preços, prévias ou Pix quando o conteúdo é +18.", parameters: { type: "object", properties: { age: { type: "number", description: "idade em anos; use 18 se ela só disse que é maior de idade" } }, required: ["age"] } },
-  { name: "search_content", description: "Lista o que está à venda (fotos, vídeos, packs, planos) com preço. Use antes de falar de qualquer produto ou preço.", parameters: { type: "object", properties: { type: { type: "string", enum: ["PHOTO", "VIDEO", "PACK", "PLAN", "ANY"] }, max_price_reais: { type: "number" } } } },
-  { name: "get_content_details", description: "Detalhes de um item do catálogo pelo id.", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
-  { name: "send_preview", description: "Envia a próxima prévia grátis autorizada (nunca conteúdo pago). Use quando a pessoa pedir para ver antes.", parameters: { type: "object", properties: {} } },
+  { name: "search_content", description: "Seleciona opções reais do inventário para o que a pessoa pediu (tipo, termos, orçamento). Considera preferências, o que ela já comprou e o que já foi mostrado. Se nada couber no orçamento, devolve alternativas mais baratas. Use antes de falar de qualquer produto ou preço.", parameters: { type: "object", properties: { query: { type: "string", description: "palavras do pedido (ex.: 'praia', 'lingerie')" }, type: { type: "string", enum: ["PHOTO", "VIDEO", "PACK", "PLAN", "ANY"] }, max_price_reais: { type: "number", description: "orçamento da pessoa, se ela disse" } } } },
+  { name: "search_photos", description: "Fotos à venda (preço vigente).", parameters: { type: "object", properties: { query: { type: "string" }, max_price_reais: { type: "number" } } } },
+  { name: "search_videos", description: "Vídeos à venda (preço e duração).", parameters: { type: "object", properties: { query: { type: "string" }, max_price_reais: { type: "number" } } } },
+  { name: "search_packs", description: "Packs à venda (quantidade de fotos e vídeos, preço).", parameters: { type: "object", properties: { query: { type: "string" }, max_price_reais: { type: "number" } } } },
+  { name: "get_content_details", description: "Detalhes de um conteúdo pelo id (c:...).", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+  { name: "get_pack_details", description: "O que vem exatamente num pack: lista de arquivos, quantos são, preço e economia em relação aos avulsos.", parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
+  { name: "get_content_preview", description: "Envia uma prévia grátis autorizada (nunca o arquivo pago). Com 'id', a prévia daquele conteúdo; sem 'id', a próxima disponível. Use quando a pessoa pedir para ver antes.", parameters: { type: "object", properties: { id: { type: "string" }, type: { type: "string", enum: ["PHOTO", "VIDEO"] } } } },
   { name: "calculate_offer", description: "Avalia um valor para um ou mais itens. Sem 'offered_reais': devolve o preço. Com 'offered_reais' (proposta do cliente): diz se aceita ou qual contraproposta fazer. Nunca invente valores: use sempre o resultado.", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, offered_reais: { type: "number" } }, required: ["item_ids"] } },
   { name: "generate_pix", description: "Cria o pedido e o Pix. SOMENTE depois que a pessoa aceitou claramente os itens e o valor. O valor tem que ser o preço cheio ou um valor aprovado por calculate_offer nesta conversa.", parameters: { type: "object", properties: { item_ids: { type: "array", items: { type: "string" } }, amount_reais: { type: "number" } }, required: ["item_ids", "amount_reais"] } },
   { name: "resend_pix", description: "Reenvia o Pix copia e cola do pedido pendente.", parameters: { type: "object", properties: {} } },
@@ -123,30 +129,54 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       t.s.ageOk = true;
       return { ok: true, age_confirmed: true };
     }
-    case "search_content": {
+    case "search_content": case "search_photos": case "search_videos": case "search_packs": {
       const g = needAge(t); if (g) return g;
-      const type = String(args.type || "ANY").toUpperCase();
-      const max = args.max_price_reais ? Math.round(Number(args.max_price_reais) * 100) : 0;
-      const list = (await catalogOf(t)).filter((i) => (type === "ANY" || (type === "PLAN" ? ["PLAN", "PRODUCT"].includes(i.kind) : i.kind === type)) && (!max || i.price_cents <= max));
-      for (const i of list.slice(0, 5)) if (!(t.s.discussed || []).includes(i.id)) t.s.discussed = [...(t.s.discussed || []), i.id].slice(-10);
-      return { ok: true, count: list.length, items: list.slice(0, 15).map(pub), cheapest: list.length ? brl(Math.min(...list.map((i) => i.price_cents))) : null };
+      const type = name === "search_photos" ? "PHOTO" : name === "search_videos" ? "VIDEO" : name === "search_packs" ? "PACK" : String(args.type || "ANY").toUpperCase();
+      const budget = args.max_price_reais ? Math.round(Number(args.max_price_reais) * 100) : 0;
+      if (type === "PLAN") {
+        const plans = (await catalogOf(t)).filter((i) => ["PLAN", "PRODUCT"].includes(i.kind) && (!budget || i.price_cents <= budget));
+        return { ok: true, options: plans.slice(0, 10).map(pub) };
+      }
+      const mem = await retrieveMemory(ws, t.lead.id);
+      const sel = await selectContent(ws, { query: String(args.query || ""), kind: (["PHOTO", "VIDEO", "PACK"].includes(type) ? type : "ANY") as Kind | "ANY",
+        budgetCents: budget || undefined, preferences: [mem.preferences, mem.interests].filter(Boolean).join(" "), presented: t.s.discussed || [], leadId: t.lead.id,
+        agentId: t.bot.agent_id || null, limit: 6 });
+      // planos/produtos avulsos antigos continuam aparecendo na busca geral
+      const legacy = type === "ANY" ? (await catalogOf(t)).filter((i) => ["PLAN", "PRODUCT"].includes(i.kind) && (!budget || i.price_cents <= budget)).slice(0, 3).map(pub) : [];
+      const fmt = (o: any) => ({ id: o.content_id, type: o.content_type, name: o.title, description: o.description, price: brl(o.price_cents),
+        was: o.original_price_cents ? brl(o.original_price_cents) : undefined, duration_seconds: o.duration_seconds, files: o.files, already_shown: o.already_presented, why: o.why });
+      for (const o of sel.options.slice(0, 5)) if (!(t.s.discussed || []).includes(o.content_id)) t.s.discussed = [...(t.s.discussed || []), o.content_id].slice(-10);
+      return { ok: true, options: [...sel.options.map(fmt), ...legacy], alternatives: sel.alternatives.map(fmt), budget_insufficient: sel.budget_insufficient || undefined,
+        no_match_for_query: sel.matched_query === false || undefined, already_purchased: sel.already_purchased.length ? sel.already_purchased : undefined,
+        hint: sel.budget_insufficient ? "nada cabe no orçamento: ofereça a alternativa mais barata" : sel.matched_query === false ? "não há conteúdo com esses termos: diga isso e mostre o que existe" : undefined };
     }
     case "get_content_details": {
       const g = needAge(t); if (g) return g;
-      const i = (await catalogOf(t)).find((x) => x.id === String(args.id));
-      return i ? { ok: true, item: pub(i) } : { ok: false, error: "item_nao_encontrado" };
+      const c = await getContent(ws, String(args.id || ""));
+      if (!c || c.is_preview) { const i = (await catalogOf(t)).find((x) => x.id === String(args.id)); return i ? { ok: true, item: pub(i) } : { ok: false, error: "item_nao_encontrado" }; }
+      if (c.kind === "PACK") return { ok: true, item: await getPackDetails(ws, c.id) };
+      return { ok: true, item: { ...publicView(c), price: brl(priceOf(c).current), has_preview: !!(await previewFor(ws, c.id)) }, available: isAvailable(c) };
     }
-    case "send_preview": {
+    case "get_pack_details": {
+      const g = needAge(t); if (g) return g;
+      const d = await getPackDetails(ws, String(args.id || ""));
+      if (!d) return { ok: false, error: "pack_nao_encontrado" };
+      return { ok: true, pack: { ...d, price: brl(d.price_cents), separate_price: brl(d.separate_price_cents), savings: d.savings_cents ? brl(d.savings_cents) : undefined } };
+    }
+    case "get_content_preview": case "send_preview": {
       const g = needAge(t); if (g) return g;
       const max = Number(t.ai.maxSamples ?? 3);
       t.s.sent = t.s.sent || [];
       if (t.s.sent.length >= max) return { ok: false, error: "limite_de_previas", hint: "conduza para a decisão" };
       if (t.dry) { t.s.sent.push("dry"); return { ok: true, simulated: true, preview: "prévia (teste)" }; }
-      const pv = await nextPreview(ws, t.bot.agent_id || null, t.s.sent).catch(() => null);
-      if (pv) { t.s.sent.push(pv.key); t.queue.push({ media: [pv.media] }); return { ok: true, preview: pv.name, type: pv.media.type === "video" ? "vídeo" : "foto" }; }
-      const legacy = (t.ai.samples || []).find((id: string) => !t.s.sent.includes(id));
-      if (legacy) { t.s.sent.push(legacy); t.queue.push({ media: await mediaUrls(ws, [legacy]) }); return { ok: true, preview: "amostra" }; }
-      return { ok: false, error: "sem_previas_disponiveis" };
+      const pv = await getContentPreview(ws, args.id ? String(args.id) : undefined, t.lead.id, args.type === "VIDEO" ? "VIDEO" : args.type === "PHOTO" ? "PHOTO" : undefined,
+        { sent: t.s.sent, agentId: t.bot.agent_id || null });
+      if (pv.ok) { t.s.sent.push(pv.key); t.queue.push({ media: [{ url: pv.url, type: pv.type === "VIDEO" ? "video" : "foto" }] }); return { ok: true, preview_of: pv.title, type: pv.type === "VIDEO" ? "vídeo" : "foto", sent_after_your_message: true }; }
+      if (!args.id) {
+        const legacy = (t.ai.samples || []).find((id: string) => !t.s.sent.includes(id));
+        if (legacy) { t.s.sent.push(legacy); t.queue.push({ media: await mediaUrls(ws, [legacy]) }); return { ok: true, preview_of: "amostra" }; }
+      }
+      return { ok: false, error: pv.error };
     }
     case "calculate_offer": {
       const g = needAge(t); if (g) return g;
@@ -173,7 +203,11 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const steps = [0.8, 0.55, 0.3, 0];
       const counter = Math.max(v.floor, Math.round((v.floor + (v.list - v.floor) * steps[Math.min(round - 1, steps.length - 1)]) / 100) * 100);
       t.s.lastOffer = { items: ids, amount: counter, accepted: false };
+      const cheaper = counter === v.floor
+        ? (await catalogOf(t)).filter((c) => !ids.includes(c.id) && c.price_cents <= Math.max(offered, 100) && c.kind !== "PLAN").sort((a, b) => b.price_cents - a.price_cents).slice(0, 2).map(pub)
+        : [];
       return { ok: true, items: list.map((i) => i.name), list_price: brl(v.list), accept: false, counter: brl(counter), counter_reais: reais(counter), final: counter === v.floor,
+        alternatives_in_budget: cheaper.length ? cheaper : undefined,
         hint: counter === v.floor ? "este é o menor valor possível; se não der, ofereça um item mais barato" : "faça a contraproposta com naturalidade" };
     }
     case "generate_pix": {
@@ -291,10 +325,10 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 
 # REGRAS COMERCIAIS (o sistema valida tudo)
 - Preços, prévias, pedidos, Pix, pagamentos e entregas: SEMPRE pelas ferramentas. Nunca invente preço, item, desconto, status de pagamento ou entrega.
-- Fale de produtos só depois de search_content. Para preço ou proposta do cliente, use calculate_offer e siga o resultado (aceitar ou contrapropor exatamente o valor retornado).
+- Fale de produtos só depois de search_content (ou search_photos / search_videos / search_packs). Descreva só o que a ferramenta devolveu: nunca invente arquivos, cenas ou descrições. O que vem num pack: get_pack_details. Para preço ou proposta do cliente, use calculate_offer e siga o resultado (aceitar ou contrapropor exatamente o valor retornado).
 - Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. O QR Code e o copia e cola são enviados pelo sistema logo depois da sua mensagem — não escreva código Pix.
 - "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado. Nunca diga que liberou ou entregou sem confirmação.
-- Entregas só de pedidos pagos (send_photo / send_video / send_pack). Prévias só pela send_preview.
+- Entregas só de pedidos pagos (send_photo / send_video / send_pack). Prévias só pela get_content_preview.
 - Se uma ferramenta falhar, não finja sucesso: diga com naturalidade que vai verificar.
 - A liberação do conteúdo é AUTOMÁTICA quando o pagamento cai: não peça para a pessoa avisar nem para mandar comprovante (comprovante não libera nada).
 - Gostos e opiniões pessoais que não estão na sua identidade (time, música, comida…): não invente; responda de leve sem se comprometer e devolva a pergunta.

@@ -2,6 +2,7 @@
 // Usa o armazenamento privado "conteudo": arquivos só saem por link assinado, gerado depois do pagamento.
 import { sb, tgCall, evo, logMsg, Bot, Lead } from "./engine.ts";
 import { PriceItem, splitAgreed } from "./pricing.ts";
+import { signFile } from "./catalog.ts";
 
 export type Content = { id: string; kind: "PHOTO" | "VIDEO" | "PACK"; name: string; description: string | null; storage_path: string | null;
   mime: string | null; price_cents: number; min_price_cents: number; is_preview: boolean; agent_id: string | null; files?: number };
@@ -89,8 +90,11 @@ export async function prepareDeliveries(ws: string, orderId: string, leadId: str
   return n;
 }
 
-async function deliverOne(bot: Bot, lead: Lead, c: Content, deliveryId: string): Promise<string | null> {
-  const url = await signedUrl(c.storage_path!);
+async function deliverOne(bot: Bot, lead: Lead, c: Content, deliveryId: string, orderId: string): Promise<string | null> {
+  // Storage Manager: confere existência, gera link temporário e registra o acesso
+  const s = await signFile(bot.workspace_id, c.storage_path!, { content_id: c.id, lead_id: lead.id, order_id: orderId, purpose: "delivery" });
+  if (!s.ok) throw new Error(s.error === "arquivo_ausente" ? "arquivo não existe mais no armazenamento" : s.error);
+  const url = s.url;
   const t = mediaType(c);
   if (bot.platform === "telegram") {
     const method = t === "video" ? "sendVideo" : "sendPhoto";
@@ -110,6 +114,12 @@ async function deliverOne(bot: Bot, lead: Lead, c: Content, deliveryId: string):
 
 /** Envia o que estiver pendente (ou falhou com menos de 5 tentativas). Seguro para rodar de novo. */
 export async function runDeliveries(ws: string, orderId: string, bot: Bot, lead: Lead) {
+  // controle de aquisição: nada sai de pedido que não esteja pago
+  const { data: ord } = await sb.from("orders").select("status").eq("workspace_id", ws).eq("id", orderId).maybeSingle();
+  if (ord?.status !== "pago") {
+    await sb.from("content_access_log").insert({ workspace_id: ws, lead_id: lead.id, order_id: orderId, purpose: "delivery", ok: false, reason: "pedido_nao_pago" });
+    return { ok: 0, fail: 0 };
+  }
   const { data: rows } = await sb.from("deliveries").select("id,content_id,attempts,status").eq("workspace_id", ws).eq("order_id", orderId)
     .in("status", ["pendente", "falhou"]).lt("attempts", 5).order("created_at");
   let ok = 0, fail = 0;
@@ -121,7 +131,7 @@ export async function runDeliveries(ws: string, orderId: string, bot: Bot, lead:
     try {
       const c = await getContentDetails(ws, d.content_id);
       if (!c?.storage_path) throw new Error("arquivo não encontrado");
-      const extId = await deliverOne(bot, lead, c, d.id);
+      const extId = await deliverOne(bot, lead, c, d.id, orderId);
       await sb.from("deliveries").update({ status: "enviado", sent_at: new Date().toISOString(), last_error: null, external_message_id: extId, updated_at: new Date().toISOString() }).eq("id", d.id);
       await logMsg(lead, "bot", `📎 ${c.name}`);
       ok++;
