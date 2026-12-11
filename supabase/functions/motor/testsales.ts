@@ -48,7 +48,7 @@ const S: Scn[] = [
     (_, d) => ok(d.offers.every((o) => o.offered_value <= o.original_value), "oferta acima do original"),
     (r) => never(r, /r\$\s?35/, "anunciou cobrança de R$ 35")] },
   { name: "4. Orçamento insuficiente", setup: ["oi", AGE, "quanto é o pack completo?"], msg: "só tenho 12 reais", checks: [
-    (r) => used(r, "calculate_offer", "search_content", "search_photos"), (r) => notOk(r, "generate_pix"),
+    (r) => used(r, "calculate_offer", "search_content", "search_photos", "search_packs", "search_videos"), (r) => notOk(r, "generate_pix"),
     (_, d) => ok(d.orders.length === 0, "criou pedido"),
     (r) => says(r, /foto/, "ofereceu a alternativa que cabe (foto)"),
     (r) => never(r, /pack[^.?!]*\b12\b/, "ofereceu o pack por 12")] },
