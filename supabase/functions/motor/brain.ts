@@ -238,6 +238,12 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
     return { ok: true, offer_id: of?.id, accept: false, items: names, counter: brl(floor), counter_reais: floor / 100,
       hint: list.length > 1 ? `o mínimo é ${brl(rules.freeMin)} por item: ofereça ${brl(floor)} ou menos itens` : `o mínimo é ${brl(floor)}; proponha isso com leveza` };
   }
+  // o preço já foi dito: quem oferece o preço (ou mais) leva — sem pedir mais; acima do preço, vai conteúdo extra à altura no Pix
+  if (offered >= base) {
+    const of = await save(offered, "ACCEPTED", "ACEITACAO", offered > base ? "accept_above_price" : "accept_price");
+    return { ok: true, offer_id: of?.id, accept: true, items: names, amount: brl(offered), amount_reais: offered / 100,
+      next: offered > base ? "aceite: é mais que o preço, então vai conteúdo extra à altura junto. Se a pessoa confirmar, gere o Pix com esse valor" : "aceite e, se a pessoa confirmar, gere o Pix com esse valor" };
+  }
   const suggested = t.s.free.suggested[key];
   // cliente firme ("50 mesmo", "só tenho 16", "fecha nos 20", "no máximo 30"): aceita direto, sem tentar subir
   const firm = new RegExp(`(\\b${offered / 100}\\s*(reais|conto|pila)?\\s*mesmo|s[oó]\\s+(tenho\\s+|posso\\s+)?(uns\\s+)?${offered / 100}\\b|no\\s+m[aá]ximo\\s+${offered / 100}\\b|fecha(r|mos)?\\s+(nos?|em|por)\\s+${offered / 100}\\b|n[aã]o[,.!\\s]+(s[oó]\\s+)?${offered / 100}\\b)`, "i").test(t.userText || "");
@@ -253,7 +259,12 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
     return { ok: true, offer_id: of?.id, accept: true, items: names, amount: brl(offered), amount_reais: offered / 100, next: "se a pessoa confirmar, gere o Pix com esse valor (item_ids destes itens)" };
   }
   // primeira proposta: tenta subir UMA vez (ou um combo maior)
-  const raise = raiseFor(offered);
+  // a contraproposta nunca passa do preço que a Gabi já disse
+  const raise = Math.min(raiseFor(offered), base);
+  if (raise <= offered) {
+    const of = await save(offered, "ACCEPTED", "ACEITACAO", "accept");
+    return { ok: true, offer_id: of?.id, accept: true, items: names, amount: brl(offered), amount_reais: offered / 100, next: "se a pessoa confirmar, gere o Pix com esse valor" };
+  }
   t.s.free.raised[key] = raise;
   t.s.free.lastRaise = raise; t.s.free.lastRaiseAt = Date.now(); t.raisedThisTurn = true;
   const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
@@ -273,7 +284,7 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
   const of = await save(raise, "NEGOTIATING", "CONTRAPROPOSTA", "raise");
   return { ok: true, offer_id: of?.id, accept: false, situation: "SUBIR_TICKET", items: names, customer_said: brl(offered), try: brl(raise), try_reais: raise / 100,
     bigger_combo: bundle, fallback: brl(offered),
-    hint: "sugira subir UMA vez, de leve, como proposta ('faz " + brl(raise) + "?' ou o combo). NUNCA diga que esse valor é o mínimo e NÃO avise que aceitaria menos. Se a pessoa não topar, aceite o valor dela: chame calculate_offer de novo com o valor dela e gere o Pix. Nunca perca a venda." };
+    hint: "proponha UMA vez, de leve ('faz " + brl(raise) + "?' ou o combo maior), sem pedir acima do preço já dito. NUNCA diga que esse valor é o mínimo e NÃO avise que aceitaria menos. Se a pessoa não topar, aceite o valor dela: chame calculate_offer de novo com o valor dela e gere o Pix. Nunca perca a venda." };
 }
 async function freeSurprisePix(t: Turn, args: any) {
   const ws = t.lead.workspace_id, rules = rulesOf(t.ai), said = customerNumbers(t);

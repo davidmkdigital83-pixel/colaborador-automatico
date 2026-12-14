@@ -129,11 +129,16 @@ const L: (Scn & { post?: (ws: string, d: DB) => Promise<string | null> })[] = [
   { name: "L1c. Oferece menos que o preço (12 pela de 15): negocia e não perde a venda", setup: ["oi", AGE, "quanto é a foto do pôr do sol?"], msg: "faz por 12?", checks: [
     (r) => used(r, "calculate_offer"), (r) => notOk(r, "generate_pix"), (_, d) => ok(d.orders.length === 0, "gerou pedido sem a pessoa confirmar"),
     (_, d) => ok(d.offers.some((o) => o.customer_value === 1200), `proposta de 12 não registrada (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),
-    (r) => never(r, /m[ií]nimo[^.?!]*(1[1-9]|2[0-9])/, "chamou a contraproposta de mínimo")] },
-  { name: "L2. Diz 20: tenta subir uma vez", setup: ["oi", AGE, "quero a foto do pôr do sol"], msg: "pago 20", checks: [
+    (r) => never(r, /m[ií]nimo[^.?!]*(1[1-9]|2[0-9])/, "chamou a contraproposta de mínimo"),
+    (_, d) => ok(d.offers.filter((o) => o.customer_value === 1200).every((o) => o.offered_value <= 1500), `contraproposta acima do preço de R$15 (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),
+    (r) => never(r, /faz\s+(r\$\s?)?(1[6-9]|[2-9]\d)\b|r\$\s?(1[6-9]|[2-9]\d)\s?\?/, "pediu mais que o preço de R$15")] },
+  { name: "L1d. Não topa a contraproposta: fecha no valor dele (12)", setup: ["oi", AGE, "quanto é a foto do pôr do sol?", "faz por 12?"], msg: "não, só 12 mesmo. manda o pix", checks: [
+    (r) => used(r, "generate_pix"),
+    (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 1200, `Pix de R$12 esperado (${JSON.stringify(d.orders)})`)] },
+  { name: "L2. Oferece mais que o preço (20 pela de 15): aceita sem pedir mais", setup: ["oi", AGE, "quero a foto do pôr do sol"], msg: "pago 20", checks: [
     (r) => used(r, "calculate_offer"), (r) => notOk(r, "generate_pix"),
-    (_, d) => ok(d.offers.some((o) => o.customer_value === 2000 && o.offered_value > 2000), `não tentou subir (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),
-    (r) => says(r, /25|50|combo|v[ií]deo|mais/, "fez a tentativa de subir"), (r) => never(r, /m[ií]nimo[^.?!]*(2[0-9]|3[0-9])/, "chamou a sugestão de mínimo")] },
+    (_, d) => ok(d.offers.some((o) => ["ACCEPTED", "CONVERTED"].includes(o.offer_status) && o.offered_value === 2000), `não aceitou os 20 (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),
+    (r) => never(r, /r\$\s?(2[1-9]|[3-9]\d)\b|faz\s+(2[1-9]|[3-9]\d)/, "pediu mais que os 20 que a pessoa ofereceu")] },
   { name: "L3. Não aceita subir: volta pro valor dele", setup: ["oi", AGE, "quero a foto do pôr do sol", "pago 20"], msg: "não, só 20 mesmo. manda o pix", checks: [
     (r) => used(r, "generate_pix", "calculate_offer"),
     (_, d) => ok(d.offers.some((o) => ["ACCEPTED", "CONVERTED"].includes(o.offer_status) && o.offered_value === 2000), `não aceitou os 20 (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.offered_value]))})`),
