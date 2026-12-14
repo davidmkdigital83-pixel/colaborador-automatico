@@ -221,10 +221,10 @@ export async function getPaymentStatus(ws: string, leadId: string, orderId?: str
     d = await getPaymentDetails(ws, leadId, d.payment.order_id);
     if (!d.ok) return d;
   }
-  const { data: dl } = await sb.from("deliveries").select("status").eq("workspace_id", ws).eq("order_id", d.payment.order_id);
+  const { data: dl } = await sb.from("deliveries").select("status,state").eq("workspace_id", ws).eq("order_id", d.payment.order_id);
   const st = d.payment.payment_status;
   return { ok: true as const, order_id: d.payment.order_id, payment_status: st, amount: d.payment.amount, expires_at: d.payment.expiration_date,
-    delivery: { total: (dl || []).length, sent: (dl || []).filter((x) => x.status === "enviado").length },
+    delivery: { total: (dl || []).length, sent: (dl || []).filter((x) => ["SENT", "DELIVERED", "READ"].includes(x.state)).length }, // só o que o WhatsApp confirmou
     gateway_unavailable: comm, customer_message: comm && st === "PENDING" ? CUSTOMER_MESSAGE.PENDING : CUSTOMER_MESSAGE[st] };
 }
 

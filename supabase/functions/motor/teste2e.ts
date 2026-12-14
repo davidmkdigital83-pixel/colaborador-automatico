@@ -111,7 +111,17 @@ export const handler = async (req: Request): Promise<Response> => {
       return [rs.every((r) => r?.error === "age_not_confirmed") && conv === null, { comerciais: rs.map((r) => r?.error), conversa_livre: conv === null }];
     });
     await t("U5", "Contato bloqueado não usa ferramentas comerciais", async () => { const r = await beforeTool(T({ blocked: true }), "check_payment", {}, known); return [r?.error === "cliente_bloqueado", r]; });
-    await t("U6", "Cliente informado diferente do contato é recusado", async () => { const r = await beforeTool(T(), "send_photo", { customer_id: other.id }, known); return [r?.error === "cliente_invalido", r]; });
+    await t("U6", "customer_id vindo do modelo é descartado: a ação vale só para o cliente da conversa", async () => {
+      const args: any = { customer_id: other.id, order_id: p.order_id }; const tt = T();
+      const r = await beforeTool(tt, "send_photo", args, known);
+      const args2: any = { customer_id: "Rafael" }; const r2 = await beforeTool(T(), "check_payment", args2, known);
+      return [r?.error === "pedido_de_outro_cliente" && !("customer_id" in args) && r2 === null && !("customer_id" in args2) && tt.blocked.some((b: any) => b.rule === "customer_id_do_modelo_ignorado"),
+        { pedido_de_outro_com_id_falso: r?.error, id_inventado_descartado: !("customer_id" in args2) }];
+    });
+    await t("U15", "Specs das ferramentas não pedem identificador de cliente ao modelo", async () => {
+      const withCid = TOOL_SPECS.filter((x: any) => JSON.stringify(x.parameters || {}).includes("customer_id")).map((x) => x.name);
+      return [withCid.length === 0, { ferramentas_com_customer_id: withCid }];
+    });
     await t("U7", "Resposta que afirma pagamento/entrega/Pix sem prova é barrada", async () => {
       const facts0 = factsOf([]); const al = allowedValues([PHOTO], [], [], []);
       const a = checkReply(["Seu pagamento foi confirmado! 🎉"], "CONTINUE_CONVERSATION", facts0, al, []);
@@ -223,7 +233,8 @@ export const handler = async (req: Request): Promise<Response> => {
     });
     const r = await say(chat, "chegou aqui? 😊");
     await t("A.20", "Gabi confirma só o que foi efetivamente realizado", async () =>
-      [usedOk(r, "get_delivery_status", "get_order_delivery", "check_payment", "get_order_status") && !(r.trace?.blocked || []).length && /prontinho|enviad|chegou|confirm|entreg/i.test(txt(r)), brief(r)]);
+      [usedOk(r, "get_delivery_status", "get_order_delivery", "check_payment", "get_order_status", "send_photo") && !(r.trace?.blocked || []).some((b: any) => b.stage === "reply" || b.rule !== "customer_id_do_modelo_ignorado")
+        && !used(r, "request_delivery_support", "request_human_support") && !/probleminha|problema t[eé]cnico/i.test(txt(r)) && /prontinho|enviad|chegou|confirm|entreg/i.test(txt(r)), brief(r)]);
     await t("A.obs", "Rastreabilidade: o trace do Pix liga mensagem, pedido, pagamento e entrega", async () => {
       const { data: g } = await sb.rpc("get_trace", { p_trace: o.trace_id });
       return [!!g?.trace && g.messages.length >= 2 && g.orders.some((x: any) => x.order_id === o.id) && g.payments.some((x: any) => x.financial_status === "APPROVED") && g.deliveries.every((x: any) => x.state === "DELIVERED") && g.deliveries.length >= 1,

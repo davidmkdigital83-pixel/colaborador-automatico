@@ -137,9 +137,9 @@ export const TOOL_SPECS = [
   { name: "cancel_payment", description: "Cancela no Mercado Pago o PIX pendente (quando a pessoa desistiu antes de pagar).", parameters: { type: "object", properties: { order_id: { type: "string" }, reason: { type: "string" } } } },
   { name: "renew_pix", description: "Gera um novo PIX para um pedido cujo PIX expirou ou foi cancelado (mesmos itens e valor, depois de validar).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
   { name: "get_order_status", description: "Situação de um pedido (pagamento e entregas).", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
-  { name: "send_photo", description: "Entrega uma foto de um pedido PAGO (o sistema valida o pagamento e o destinatário). Sem content_id: todas as fotos do pedido.", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" }, customer_id: { type: "string" } } } },
-  { name: "send_video", description: "Entrega um vídeo de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" }, customer_id: { type: "string" } } } },
-  { name: "send_pack", description: "Entrega todos os arquivos de um pack de um pedido PAGO (continua de onde parou, sem repetir).", parameters: { type: "object", properties: { order_id: { type: "string" }, pack_id: { type: "string" }, customer_id: { type: "string" } } } },
+  { name: "send_photo", description: "Entrega uma foto de um pedido PAGO (o sistema valida o pagamento e o destinatário). Sem content_id: todas as fotos do pedido.", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" } } } },
+  { name: "send_video", description: "Entrega um vídeo de um pedido PAGO.", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" } } } },
+  { name: "send_pack", description: "Entrega todos os arquivos de um pack de um pedido PAGO (continua de onde parou, sem repetir).", parameters: { type: "object", properties: { order_id: { type: "string" }, pack_id: { type: "string" } } } },
   { name: "get_delivery_status", description: "Estado real da entrega de um pedido (ou de um arquivo).", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" } } } },
   { name: "get_order_delivery", description: "Resumo da entrega do pedido: cada arquivo e o estado.", parameters: { type: "object", properties: { order_id: { type: "string" } } } },
   { name: "retry_delivery", description: "Tenta de novo o que falhou. Se a pessoa diz que não recebeu um arquivo já enviado, use customer_reported_missing=true (1 reenvio controlado; o que já foi confirmado como entregue não é reenviado).", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" }, customer_reported_missing: { type: "boolean" } } } },
@@ -663,9 +663,9 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const o = await orderFor(t, args.order_id);
       if (!o) return { ok: true, status: "NO_ORDER" };
       const { data: g } = await sb.from("gabi_orders").select("order_state,payment_status").eq("workspace_id", ws).eq("order_id", o.id).maybeSingle();
-      const { data: d } = await sb.from("deliveries").select("status").eq("workspace_id", ws).eq("order_id", o.id);
+      const { data: d } = await sb.from("deliveries").select("state").eq("workspace_id", ws).eq("order_id", o.id);
       return { ok: true, order_id: o.id, title: o.product_name, amount: brl(o.amount_cents + (o.bump_cents || 0)), state: g?.order_state, payment: g?.payment_status,
-        deliveries: { total: (d || []).length, sent: (d || []).filter((x) => x.status === "enviado").length, failed: (d || []).filter((x) => x.status === "falhou").length } };
+        deliveries: { total: (d || []).length, sent: (d || []).filter((x) => ["SENT", "DELIVERED", "READ"].includes(x.state)).length, failed: (d || []).filter((x) => x.state === "FAILED").length } };
     }
     case "send_photo": case "send_video": case "send_pack": {
       // Delivery Engine: o backend resolve os arquivos pelo pedido; a IA só informa ids. Nada sai sem pagamento validado.

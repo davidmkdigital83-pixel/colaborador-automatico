@@ -29,8 +29,11 @@ export async function beforeTool(t: GuardTurn, name: string, args: any, known: S
     if (!o) return deny("pedido_inexistente");
     if (o.lead_id !== t.lead.id) return deny("pedido_de_outro_cliente");
   }
-  // customer_id informado precisa ser o próprio contato
-  if (args?.customer_id && String(args.customer_id) !== t.lead.id) return deny("cliente_invalido");
+  // o cliente de qualquer ação é SEMPRE o da conversa (o servidor sabe quem é); um customer_id vindo do modelo é descartado
+  if (args && "customer_id" in args) {
+    if (String(args.customer_id) !== t.lead.id) (t.blocked ||= []).push({ stage: "tool", rule: "customer_id_do_modelo_ignorado", tool: name });
+    delete args.customer_id;
+  }
   // conteúdo citado por id precisa existir no catálogo deste agente (ou ser de um pedido deste cliente — conferido pela entrega)
   const ids = [args?.content_id, args?.pack_id, ...(Array.isArray(args?.item_ids) ? args.item_ids : []), ...(Array.isArray(args?.ids) ? args.ids : [])]
     .filter((x) => typeof x === "string" && ID_RE.test(x)) as string[];
@@ -50,7 +53,9 @@ export async function beforeTool(t: GuardTurn, name: string, args: any, known: S
 export function factsOf(results: { tool: string; res: any }[]) {
   const okR = results.filter((r) => r.res?.ok);
   const approved = okR.some((r) => r.res.payment_status === "APPROVED" || r.res.status === "PAID" || r.res.payment === "confirmado");
-  const sent = okR.some((r) => /^Prontinho/.test(String(r.res.say || "")) || ["SENT", "DELIVERED"].includes(r.res.order_state));
+  const sent = okR.some((r) => /^Prontinho/.test(String(r.res.say || "")) || ["SENT", "DELIVERED"].includes(r.res.order_state)
+    || (r.res.delivery?.total > 0 && r.res.delivery.sent === r.res.delivery.total)
+    || (r.res.deliveries?.total > 0 && r.res.deliveries.sent === r.res.deliveries.total)); // check_payment / get_order_status informam as entregas
   const pix = okR.some((r) => ["generate_pix", "resend_pix", "renew_pix"].includes(r.tool) && (r.res.order_id || r.res.existing_order));
   return { approved, sent, pix };
 }
@@ -70,7 +75,7 @@ export function allowedValues(catalog: { price_cents: number; min_cents?: number
 }
 
 const PAY_CLAIM = /(pagamento (foi |j[aá] (foi )?|t[aá] )?(confirmado|aprovado|identificado)|j[aá] caiu|caiu aqui|recebi (o )?seu pagamento|seu pix (caiu|foi aprovado))/i;
-const SENT_CLAIM = /(prontinho!? seu conte[uú]do foi enviado|j[aá] te (enviei|mandei)|(enviei|mandei|liberei) (as|os|a|o|seu|sua|tudo)\b|(conte[uú]do|arquivo|foto|v[ií]deo|pack)s? (j[aá] )?(foi|foram) (enviad|liberad))/i;
+const SENT_CLAIM = /(prontinho!? seu conte[uú]do foi enviado|j[aá] te (enviei|mandei|entreguei)|(entreguei|foi entregue|foram entregues)|(enviei|mandei|liberei) (as|os|a|o|seu|sua|tudo)\b|(conte[uú]do|arquivo|foto|v[ií]deo|pack)s? (j[aá] )?(foi|foram) (enviad|liberad))/i;
 const PIX_CLAIM = /((gerei|criei) (o |seu |um )?pix|aqui est[aá] (o seu |o |seu )?pix|segue (o seu |o |seu )?pix|(enviei|mandei|reenviei)( pra voc[eê]| pra vc)? (o |seu |um |o seu )?(novo )?pix)/i;
 const ABOUT_PIX = /\b(pix|c[oó]digo|copia e cola|qr|cobran[cç]a|link de pagamento)\b/i;
 
