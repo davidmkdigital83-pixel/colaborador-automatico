@@ -18,6 +18,11 @@ type GuardTurn = { lead: { id: string; workspace_id: string; blocked?: boolean }
 /** Antes da ferramenta. Devolve null (pode executar) ou o erro que a IA recebe. */
 export async function beforeTool(t: GuardTurn, name: string, args: any, known: Set<string>): Promise<any | null> {
   const deny = (rule: string, extra: Record<string, unknown> = {}) => { (t.blocked ||= []).push({ stage: "tool", rule, tool: name }); return { ok: false, error: rule, blocked_by: "validacao_central", ...extra }; };
+  // o cliente de qualquer ação é SEMPRE o da conversa (o servidor sabe quem é); um customer_id vindo do modelo é descartado
+  if (args && "customer_id" in args) {
+    if (String(args.customer_id) !== t.lead.id) (t.blocked ||= []).push({ stage: "tool", rule: "customer_id_do_modelo_ignorado", tool: name });
+    delete args.customer_id;
+  }
   if (!known.has(name)) return deny("ferramenta_inexistente", { hint: "use só as ferramentas listadas" });
   if (t.lead.blocked && COMMERCIAL.has(name)) return deny("cliente_bloqueado");
   if (t.ai?.adult && !t.s?.ageOk && AGE_GATED.has(name)) return deny("age_not_confirmed", { hint: "pergunte (de leve) se a pessoa é maior de 18 e use register_age" });
@@ -28,11 +33,6 @@ export async function beforeTool(t: GuardTurn, name: string, args: any, known: S
     const { data: o } = await sb.from("orders").select("lead_id").eq("workspace_id", ws).eq("id", String(args.order_id)).maybeSingle();
     if (!o) return deny("pedido_inexistente");
     if (o.lead_id !== t.lead.id) return deny("pedido_de_outro_cliente");
-  }
-  // o cliente de qualquer ação é SEMPRE o da conversa (o servidor sabe quem é); um customer_id vindo do modelo é descartado
-  if (args && "customer_id" in args) {
-    if (String(args.customer_id) !== t.lead.id) (t.blocked ||= []).push({ stage: "tool", rule: "customer_id_do_modelo_ignorado", tool: name });
-    delete args.customer_id;
   }
   // conteúdo citado por id precisa existir no catálogo deste agente (ou ser de um pedido deste cliente — conferido pela entrega)
   const ids = [args?.content_id, args?.pack_id, ...(Array.isArray(args?.item_ids) ? args.item_ids : []), ...(Array.isArray(args?.ids) ? args.ids : [])]
