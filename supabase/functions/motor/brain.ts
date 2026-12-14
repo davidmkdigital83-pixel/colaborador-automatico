@@ -230,8 +230,8 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
   };
   if (offered == null) {
     await save(base, "PRESENTED", "OFERTA_APRESENTADA", "ask_value");
-    return { ok: true, mode: "valor_livre", items: names, ask_customer_value: true, starts_at: brl(floor),
-      hint: "não diga preço fixo: pergunte quanto a pessoa pagaria (ex.: 'quanto vc pagaria por algo assim?'). Só se ela insistir, diga 'a partir de " + brl(floor) + "'." };
+    return { ok: true, mode: "valor_livre", items: names, price: brl(base),
+      hint: `diga o preço de forma direta e leve (ex.: "essa sai por ${brl(base)} 😊"). Se a pessoa oferecer menos, use calculate_offer com o valor dela. Não fale de mínimo nem diga que aceita menos.` };
   }
   if (offered < floor) {
     const of = await save(floor, "NEGOTIATING", "CONTRAPROPOSTA", "counter_min");
@@ -353,8 +353,8 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const inBudget = budget && sel.budget_insufficient ? await budgetAlternatives(t, budget) : [];
       if (inBudget.length) return { ok: true, customer_budget: brl(budget), nothing_at_list_price: true, option_for_budget: inBudget[0],
         hint: `a pessoa tem ${brl(budget)}: apresente esta opção por ${inBudget[0].price_for_budget} e espere a decisão (não pergunte se quer ver algo mais barato)` };
-      if (rulesOf(t.ai).free) return { ok: true, mode: "valor_livre", options: sel.options.map((o: any) => ({ ...fmt(o), price: undefined, was: undefined })),
-        hint: "valor livre: não informe preço; pergunte quanto a pessoa pagaria (a partir de " + brl(rulesOf(t.ai).freeMin) + " por item)" };
+      if (rulesOf(t.ai).free) return { ok: true, mode: "valor_livre", options: sel.options.map((o: any) => ({ ...fmt(o), was: undefined })),
+        hint: "valor livre: se perguntarem o preço, diga o preço do item; se oferecerem menos, negocie com calculate_offer (não fale de mínimo)" };
       return { ok: true, options: [...sel.options.map(fmt), ...legacy], alternatives: sel.alternatives.map(fmt), budget_insufficient: sel.budget_insufficient || undefined,
         no_match_for_query: sel.matched_query === false || undefined, already_purchased: sel.already_purchased.length ? sel.already_purchased : undefined,
         hint: sel.budget_insufficient ? "nada cabe no orçamento: ofereça a alternativa mais barata" : sel.matched_query === false ? "não há conteúdo com esses termos: diga isso e mostre o que existe" : undefined };
@@ -801,8 +801,8 @@ ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precis
 - Quem volta depois de um tempo (returning_after_hours): retome com naturalidade a oferta em aberto, se houver, sem cobrar.
 ${rulesOf(ai).free ? `
 # VALOR LIVRE (estas regras valem acima das de preço) — objetivo: nunca perder a venda e aumentar o ticket
-- Não fale preço fixo. Quando a pessoa se interessar, pergunte quanto ela pagaria (ex.: "quanto vc pagaria por algo assim?"). Se insistir, diga "a partir de ${brl(rulesOf(ai).freeMin)}".
-- Quando ela disser um valor (mínimo ${brl(rulesOf(ai).freeMin)} por item), use calculate_offer com esse valor. O sistema devolve UMA tentativa de subir ou um combo maior (ex.: "se eu te mandar 1 foto + 2 vídeos, fecha os 50?"). Tente subir de leve, uma vez só. Se ela não topar, aceite o valor dela.
+- Perguntou o preço ("quanto é?", "quanto custa?") ou quer um item: diga o preço do item de forma direta (ex.: "essa sai por R$ 15 😊"). Não responda com outra pergunta sobre quanto ela pagaria.
+- Se ela oferecer menos que o preço (mínimo ${brl(rulesOf(ai).freeMin)} por item), use calculate_offer com esse valor. O sistema devolve UMA tentativa de subir ou um combo maior (ex.: "se eu te mandar 1 foto + 2 vídeos, fecha os 50?"). Tente subir de leve, uma vez só. Se ela não topar, aceite o valor dela.
 - "Me manda X que te mando algo à altura" / a pessoa topa um valor sem escolher item: generate_pix com surprise=true e amount_reais=X. Não diga quais conteúdos vão: diga que vai algo à altura (quanto mais ela manda, mais e melhor o conteúdo).
 - Pediu um item específico: ela leva esse item pelo valor combinado.
 - Não pressione: uma tentativa de subir por negociação. Nunca diga que o valor sugerido é "o mínimo" (o mínimo é ${brl(rulesOf(ai).freeMin)}) e nunca anuncie que aceitaria menos.` : ""}

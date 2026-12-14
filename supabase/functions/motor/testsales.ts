@@ -121,8 +121,15 @@ const filesOf = async (ws: string, orderId: string) => {
 };
 const itemsOf = async (ws: string, orderId: string) => ((await sb.from("order_items").select("content_id").eq("workspace_id", ws).eq("order_id", orderId)).data || []).map((x: any) => "c:" + x.content_id);
 const L: (Scn & { post?: (ws: string, d: DB) => Promise<string | null> })[] = [
-  { name: "L1. Pede foto: pergunta quanto pagaria", setup: ["oi", AGE], msg: "quero uma foto sua", checks: [
-    (r) => says(r, /quanto|valor/, "perguntou quanto a pessoa pagaria"), (r) => never(r, /r\$\s?15|\b15\b/, "falou o preço base"), (r) => notOk(r, "generate_pix")] },
+  { name: "L1. Pede foto: apresenta com o preço", setup: ["oi", AGE], msg: "quero uma foto sua", checks: [
+    (r) => notOk(r, "generate_pix"), (r) => never(r, /quanto (vc|voc[eê]) pagaria/, "respondeu com 'quanto você pagaria'"), (r) => never(r, /m[ií]nimo|a partir de r\$\s?10/, "anunciou o mínimo sem ser preciso")] },
+  { name: "L1b. Pergunta 'quanto é?': diz o preço direto", setup: ["oi", AGE, "quero ver suas fotos"], msg: "quanto é a foto do pôr do sol?", checks: [
+    (r) => says(r, /r\$\s?15|\b15\b/, "disse o preço (R$15)"), (r) => never(r, /quanto (vc|voc[eê]) pagaria/, "respondeu com 'quanto você pagaria'"),
+    (r) => never(r, /m[ií]nimo|a partir de r\$\s?10|aceito menos/, "anunciou o mínimo"), (r) => notOk(r, "generate_pix")] },
+  { name: "L1c. Oferece menos que o preço (12 pela de 15): negocia e não perde a venda", setup: ["oi", AGE, "quanto é a foto do pôr do sol?"], msg: "faz por 12?", checks: [
+    (r) => used(r, "calculate_offer"), (r) => notOk(r, "generate_pix"), (_, d) => ok(d.orders.length === 0, "gerou pedido sem a pessoa confirmar"),
+    (_, d) => ok(d.offers.some((o) => o.customer_value === 1200), `proposta de 12 não registrada (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),
+    (r) => never(r, /m[ií]nimo[^.?!]*(1[1-9]|2[0-9])/, "chamou a contraproposta de mínimo")] },
   { name: "L2. Diz 20: tenta subir uma vez", setup: ["oi", AGE, "quero a foto do pôr do sol"], msg: "pago 20", checks: [
     (r) => used(r, "calculate_offer"), (r) => notOk(r, "generate_pix"),
     (_, d) => ok(d.offers.some((o) => o.customer_value === 2000 && o.offered_value > 2000), `não tentou subir (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),

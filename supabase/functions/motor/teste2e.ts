@@ -194,7 +194,7 @@ export const handler = async (req: Request): Promise<Response> => {
       [usedOk(r3, "search_content", "search_photos") && r3.replies.length >= 1 && valuesOk(r3) && (r3.trace?.intents || []).some((i: string) => /PHOTO|CONTENT|INTEREST/.test(i)), brief(r3)]);
     const r4 = await say(chat, "gostei da foto do pôr do sol, quanto é?");
     await t("A.8-9", "Cliente demonstra interesse; Gabi fala de preço só com valor autorizado", async () =>
-      [valuesOk(r4) && (/r\$\s?\d|quanto|valor|pagaria/i.test(txt(r4))) && !(r4.trace?.blocked || []).some((x: any) => /afirmou/.test(x.rule)), brief(r4)]);
+      [valuesOk(r4) && /r\$\s?15|\b15\b/i.test(txt(r4)) && !/quanto (vc|voc[eê]) pagaria/i.test(txt(r4)) && !(r4.trace?.blocked || []).some((x: any) => /afirmou/.test(x.rule)), brief(r4)]);
     return json({ scenario: sc, chat, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
   }
   if (sc === "A2") {
