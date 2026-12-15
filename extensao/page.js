@@ -5,7 +5,7 @@
   const wid = (x) => (x ? x._serialized || String(x) : '');
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const mine = new Map(); // "chat|texto" enviados pelo bot (para não confundir com resposta manual)
-  const key = (chat, text) => chat + '|' + String(text || '').trim().slice(0, 200);
+  const key = (chat, text) => chat + '|' + String(text || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, '').trim().slice(0, 200);
   const mark = (chat, text) => { mine.set(key(chat, text), Date.now()); for (const [k, t] of mine) if (Date.now() - t > 180000) mine.delete(k); };
   const isMine = (chat, text) => mine.has(key(chat, text));
   const PLACEHOLDER = { ptt: '(enviou um áudio)', audio: '(enviou um áudio)', image: '(enviou uma imagem)', video: '(enviou um vídeo)', document: '(enviou um arquivo)', sticker: '(enviou uma figurinha)', location: '(enviou uma localização)', vcard: '(enviou um contato)' };
@@ -36,7 +36,7 @@
         if (!chat || chat.endsWith('@g.us') || chat.includes('broadcast') || chat.endsWith('@newsletter')) return;
         if (['e2e_notification', 'notification_template', 'gp2', 'call_log', 'protocol', 'ciphertext', 'revoked'].includes(msg.type)) return;
         let text = msg.type === 'chat' ? msg.body || '' : msg.caption || '';
-        if (fromMe) { if (text && !isMine(chat, text)) out('mine', { chat, text }); return; }
+        if (fromMe) { const vis = String(text || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\s]/g, ''); if (vis && !isMine(chat, text)) out('mine', { chat, text }); return; }
         if (!text) text = PLACEHOLDER[msg.type] || '';
         if (!text) return;
         out('msg', { from: chat, name: msg.notifyName || msg.senderObj?.pushname || msg.senderObj?.name || '', text, type: msg.type, msgId: wid(msg.id) });
@@ -102,7 +102,7 @@
         let sentId = null;
         for (const m of p.media || []) {
           if (!m.dataUrl) throw new Error('arquivo não baixado');
-          mark(chat, '');
+          mark(chat, p.caption || '');
           // a legenda leva a marca invisível da entrega (permite verificar sem reenviar); WA-JS espera a confirmação do servidor
           const r = await WPP.chat.sendFileMessage(chat, m.dataUrl, { type: 'auto-detect', caption: p.caption || undefined, createChat: true });
           sentId = wid(r?.id) || sentId;

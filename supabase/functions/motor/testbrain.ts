@@ -46,7 +46,7 @@ export async function turn(lead: Lead, botId: string, msg: string, first: boolea
   const d: any = log?.[0]?.detail || {};
   const texts = (outs || []).map((o: any) => o.payload?.text).filter(Boolean);
   const media = (outs || []).filter((o: any) => !o.payload?.text || o.payload?.photoBase64 || (o.payload?.media || []).length).length;
-  return { msg, replies: texts.filter((x: string) => !x.startsWith("Pix copia e cola")), intents: d.intents || [], state: d.state, action: d.action, tools: d.tools || [], queued: (d.enviados ?? media) };
+  return { msg, replies: texts.filter((x: string) => !x.startsWith("Pix copia e cola") && !x.startsWith("000201")), intents: d.intents || [], state: d.state, action: d.action, tools: d.tools || [], queued: (d.enviados ?? media) };
 }
 
 export const handler = async (req: Request): Promise<Response> => {

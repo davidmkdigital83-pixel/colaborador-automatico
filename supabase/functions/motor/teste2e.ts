@@ -61,7 +61,7 @@ export const handler = async (req: Request): Promise<Response> => {
     if (textIds.length) await ext({ op: "ack", results: textIds.map((id) => ({ id, ok: true, msgId: `true_${chat}_${id}` })) }); // a extensão "enviou"
     const lead = await leadOf(chat);
     const { data: tr } = lead ? await sb.from("interaction_traces").select("*").eq("workspace_id", ws).eq("lead_id", lead.id).gte("created_at", t0).order("created_at", { ascending: false }).limit(1) : { data: [] };
-    return { replies: texts.filter((x) => !x.startsWith("Pix copia e cola")), pix: texts.find((x) => x.startsWith("Pix copia e cola")) || null, lead: lead!, trace: tr?.[0] || null };
+    return { replies: texts.filter((x) => !x.startsWith("Pix copia e cola") && !x.startsWith("000201")), pix: texts.find((x) => x.startsWith("Pix copia e cola") || x.startsWith("000201")) || null, lead: lead!, trace: tr?.[0] || null };
   };
   type Say = Awaited<ReturnType<typeof say>>;
   const tools = (r: Say) => (r.trace?.tools || []) as { tool: string; ok: boolean; error?: string }[];

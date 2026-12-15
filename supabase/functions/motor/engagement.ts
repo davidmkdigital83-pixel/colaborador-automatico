@@ -41,6 +41,6 @@ export function updateEngagement(prev: Eng | undefined, text: string, paidCount:
 
 export const PHASE_HINT: Record<Phase, string> = {
   VENDER: "a pessoa está interessada: converse à vontade e siga vendendo com naturalidade.",
-  CONDUZIR: "a conversa está sem rumo de compra: responda curto e, com leveza, puxe para o conteúdo em UMA frase (ex.: \"quer ver o que eu separei pra você?\").",
+  CONDUZIR: "a conversa está sem rumo de compra: responda ao que a pessoa disse e, com leveza, puxe para o conteúdo em UMA frase SUA, ligada ao assunto da conversa (nunca frase pronta de vendedor).",
   FECHAR: "a pessoa só está conversando: faça UMA oferta direta e simples (o degrau de entrada da escada) e, se ela não quiser, despeça-se com carinho dizendo que é só chamar quando quiser. Não insista.",
 };

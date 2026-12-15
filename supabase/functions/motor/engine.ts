@@ -373,7 +373,10 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
   await sb.from("payments").insert({ workspace_id: lead.workspace_id, order_id: orderId, mp_payment_id: String(pay.id), amount_cents: total, status: pay.status || "pending",
     status_detail: pay.status_detail || null, transaction_reference: orderId, pix_copy_paste: td.qr_code, expiration_date: pay.date_of_expiration || new Date(Date.now() + 24 * HOUR).toISOString() });
   const resumo = `Seu pedido: **${desc}**\nTotal: **${brl(total)}**${c && listTotal > total ? ` (de ~${brl(listTotal)}~)` : ""}\n\nPague com o Pix abaixo. Assim que o pagamento cair, a confirmação chega aqui ✅`;
-  const pixMsgs: Out[] = [{ photoBase64: td.qr_code_base64, caption: resumo }, { text: `Pix copia e cola 👇\n\n${td.qr_code}` }];
+  // IA: a própria mensagem da IA explica; o código vai SOZINHO (tocar e segurar copia só o código, sem texto junto)
+  const pixMsgs: Out[] = agent.mode === "ia"
+    ? [{ text: td.qr_code }]
+    : [{ photoBase64: td.qr_code_base64, caption: resumo }, { text: "Pix copia e cola 👇" }, { text: td.qr_code }];
   if (opts.queue) opts.queue.push(...pixMsgs); else for (const m of pixMsgs) await send(bot, lead, m);
   if (!opts.recovery) {
     const rc = agent.flow?.recuperacao;
@@ -414,6 +417,11 @@ export async function fulfill(ws: string, orderId: string) {
   const packs = bought.filter((p: any) => p.kind === "pack");
   const hasContents = (order.items?.contents || []).length > 0;
   const { count: queued } = await sb.from("deliveries").select("id", { count: "exact", head: true }).eq("workspace_id", ws).eq("order_id", orderId);
+  const aiContentSale = agent?.mode === "ia" && (hasContents || !!queued) && !bought.some((p: any) => p.kind === "plan");
+  if (aiContentSale) {
+    const PAID = ["Caiu aqui ✅ Tá aí 👇", "Recebi aqui, obrigado(a)! 😊 Olha aí 👇", "Pagamento certinho ✅ Segue 👇", "Prontinho, caiu ✅ Tá aqui 👇"];
+    await send(bot, lead, { text: String(agent?.ai?.paidText || "").trim() || PAID[Math.floor(Math.random() * PAID.length)] });
+  }
   if (hasContents || queued) {
     await prepareDeliveries(ws, orderId, lead.id);
     const r = await runDeliveries(ws, orderId, bot, lead);
@@ -430,6 +438,7 @@ export async function fulfill(ws: string, orderId: string) {
     const files = await mediaUrls(ws, pk.files || []);
     await send(bot, lead, { text: `📦 **${pk.name}**${pk.description ? `\n${pk.description}` : ""}`, media: files });
   }
+  if (aiContentSale) { await logMsg(lead, "sistema", `Pagamento confirmado: ${order.product_name} (${brl(order.amount_cents + (order.bump_cents || 0))})`); return; } // venda avulsa pela IA: sem o texto de pós-venda dos planos
   const pv = agent?.flow?.posvenda;
   const offer = pv?.enabled !== false && pv?.offerPackId ? products.find((p) => p.id === pv.offerPackId && !bought.some((b: any) => b.id === p.id)) : null;
   const text = pv?.enabled !== false && pv?.text ? fill(pv.text, lead, { link: link || "(o link de acesso chega em uma mensagem separada)" }) : `Pagamento confirmado ✅${link ? `\nSeu acesso: ${link}` : ""}`;

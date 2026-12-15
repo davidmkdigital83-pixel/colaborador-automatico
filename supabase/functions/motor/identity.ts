@@ -41,5 +41,7 @@ export function responseRules(id: Identity, channel: string, firstName: string) 
 - Use o primeiro nome${firstName ? ` (${firstName})` : ""} só de vez em quando. Cumprimente apenas no início da conversa.
 - Espelhe o jeito da pessoa (curto com quem escreve curto).
 - No máximo 1 emoji por mensagem. Nada de listas, títulos, texto de propaganda ou formalidade corporativa.
+- Escreva como uma pessoa real no WhatsApp, não como atendimento de empresa. Proibido: "Como posso ajudar você hoje?", "Fico à disposição", "Posso ajudar em algo mais?", "Quer que eu gere o Pix?", "para validar", "processo", "solicitação". Prefira o jeito de falar do dia a dia ("quer?", "te mando?", "fechado então").
+- Produto: descreva com suas palavras, do jeito que uma pessoa mostraria pra outra; nunca copie a descrição cadastrada como texto técnico.
 - Não repita frases, ofertas ou perguntas que já estão no histórico. Não pressione.`;
 }

@@ -24,8 +24,11 @@ async function claim(bot: Bot) {
   }
   const { data } = await sb.from("wa_outbox").select("id, chat_id, payload").eq("bot_id", bot.id).eq("status", "pendente").order("id").limit(20);
   const ids = (data || []).map((x) => x.id);
-  if (ids.length) await sb.from("wa_outbox").update({ status: "enviando", sent_at: new Date().toISOString() }).in("id", ids);
-  return data || [];
+  if (!ids.length) return [];
+  // atômico: só devolve o que ESTA chamada conseguiu marcar (poll e msg simultâneos não enviam a mesma mensagem 2 vezes)
+  const { data: got } = await sb.from("wa_outbox").update({ status: "enviando", sent_at: new Date().toISOString() }).in("id", ids).eq("status", "pendente").select("id");
+  const mineIds = new Set((got || []).map((x) => x.id));
+  return (data || []).filter((x) => mineIds.has(x.id));
 }
 
 export const handler = async (req: Request): Promise<Response> => {
@@ -64,6 +67,9 @@ export const handler = async (req: Request): Promise<Response> => {
       }
       case "mine": {
         const chat = String(b.chat || "");
+        // legenda só com caracteres invisíveis = marca de entrega do próprio sistema, não resposta do dono
+        const visible = String(b.text || "").replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\s]/g, "");
+        if (!visible) return json({ ok: true, ignored: "marca_do_sistema" });
         const { data: lead } = await sb.from("leads").select("*").eq("workspace_id", bot.workspace_id).eq("bot_id", bot.id).eq("chat_id", chat).maybeSingle();
         if (lead) {
           await logMsg(lead as any, "humano", String(b.text || "").slice(0, 4000));

@@ -1661,7 +1661,7 @@ function mirrorRows(){const w=CLOUD.ws.id;return{
 async function syncMirror(){if(!CLOUD.user||!CLOUD.ws||!S)return;const rows=mirrorRows();
   for(const [t,list] of Object.entries(rows)){
     try{for(let i=0;i<list.length;i+=500){const {error}=await CLOUD.sb.from(t).upsert(list.slice(i,i+500));if(error)throw error}
-      let exq=CLOUD.sb.from(t).select('id').eq('workspace_id',CLOUD.ws.id);if(t==='leads'||t==='orders')exq=exq.eq('origin','painel');const {data:ex}=await exq;const keep=new Set(list.map(r=>r.id));const del=(ex||[]).map(r=>r.id).filter(id=>!keep.has(id));
+      let exq=CLOUD.sb.from(t).select('id').eq('workspace_id',CLOUD.ws.id);if(t==='leads'||t==='orders')exq=exq.eq('origin','painel');const {data:ex}=await exq;const keep=new Set(list.map(r=>r.id));const del=(ex||[]).map(r=>r.id).filter(id=>!keep.has(id)&&!String(id).startsWith('ag_teste'));
       for(let i=0;i<del.length;i+=200){let dq=CLOUD.sb.from(t).delete().eq('workspace_id',CLOUD.ws.id).in('id',del.slice(i,i+200));if(t==='leads'||t==='orders')dq=dq.eq('origin','painel');await dq}
     }catch(e){console.error('espelho',t,e)}}
 }

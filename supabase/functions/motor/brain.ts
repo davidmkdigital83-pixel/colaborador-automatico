@@ -86,7 +86,7 @@ export async function getContext(t: Turn) {
   delete (longTerm as any).last_interaction_summary;
   const prefs = Object.fromEntries(Object.entries(mem).filter(([k]) => ["communication_style", "preferences", "interests"].includes(k)));
   return {
-    customer: { name: mem.nome || (/^\d+$/.test(t.lead.name || "") ? null : t.lead.name) || null, channel: t.bot.platform, first_contact: (t.lead as any).started_at || null,
+    customer: { name: mem.nome || null, whatsapp_profile_name: (/^\d+$/.test(t.lead.name || "") ? null : t.lead.name) || null, name_note: mem.nome ? undefined : "o nome do perfil do WhatsApp pode ser apelido ou de outra pessoa: NÃO chame a pessoa por ele; use o nome só depois que ela disser", channel: t.bot.platform, first_contact: (t.lead as any).started_at || null,
       age_confirmed: t.ai.adult ? !!t.s.ageOk : "não se aplica" },
     conversation_state: t.s.state || "NEW",
     short_term_memory: `últimas ${Math.min((t.s.hist || []).length, 16)} mensagens no histórico abaixo`,
@@ -107,8 +107,8 @@ export async function getContext(t: Turn) {
     previews_sent: (t.s.sent || []).length,
     commercial_memory: commercial,
     customer_budget_this_message: t.budget ? brl(t.budget) : undefined,
-    greeting_hint: (mem.nome || (!/^\d+$/.test(t.lead.name || "") && t.lead.name !== "Cliente" ? t.lead.name : null)) && (t.s.hist || []).length <= 1
-      ? `conversa recomeçando com cliente conhecido: cumprimente pelo nome (${mem.nome || t.lead.name})` : undefined,
+    greeting_hint: mem.nome && (t.s.hist || []).length <= 1
+      ? `conversa recomeçando com cliente conhecido: cumprimente pelo nome (${mem.nome})` : undefined,
     returning_after_hours: t.s.lastTurnAt ? Math.round((Date.now() - t.s.lastTurnAt) / 3_600_000) || undefined : undefined,
     catalog_summary: { photos: cat.filter((c) => c.kind === "PHOTO").length, videos: cat.filter((c) => c.kind === "VIDEO").length,
       packs: cat.filter((c) => c.kind === "PACK").length, other: cat.filter((c) => !["PHOTO", "VIDEO", "PACK"].includes(c.kind)).length },
@@ -302,7 +302,7 @@ async function freeSurprisePix(t: Turn, args: any) {
   // já existe PIX pendente desse cliente com esse valor → reenvia o mesmo (sem nova cobrança)
   const { data: o } = await sb.from("orders").select("id,pix_code,amount_cents,bump_cents").eq("workspace_id", ws).eq("lead_id", t.lead.id).eq("status", "pendente")
     .order("created_at", { ascending: false }).limit(1).maybeSingle();
-  if (o && o.amount_cents + (o.bump_cents || 0) === amount) { t.queue.push({ text: `Pix copia e cola 👇\n\n${o.pix_code}` }); return { ok: true, existing_order: true, order_id: o.id, amount: brl(amount), pix_sent_after_your_message: true, hint: "já havia um PIX desse valor aguardando pagamento; reenviei o mesmo" }; }
+  if (o && o.amount_cents + (o.bump_cents || 0) === amount) { t.queue.push({ text: o.pix_code }); return { ok: true, existing_order: true, order_id: o.id, amount: brl(amount), pix_sent_after_your_message: true, hint: "já havia um PIX desse valor aguardando pagamento; reenviei o mesmo" }; }
   const mem = await retrieveMemory(ws, t.lead.id);
   const sel = await surpriseSelection(ws, t.lead.id, await catalogOf(t), amount, [args.query, mem.preferences, mem.interests].filter(Boolean).join(" "));
   if (!sel.items.length) return { ok: false, error: "sem_conteudo_disponivel", hint: "a pessoa já tem tudo; não cobre" };
@@ -578,7 +578,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
           const { data: its } = await sb.from("order_items").select("content_id,product_id").eq("workspace_id", ws).eq("order_id", p.order_id);
           const same = keyOf((its || []).map((x: any) => x.content_id ? "c:" + x.content_id : x.product_id)) === keyOf(ids);
           if (o?.status === "pendente" && same) {
-            t.queue.push({ text: `Pix copia e cola 👇\n\n${o.pix_code}` });
+            t.queue.push({ text: o.pix_code });
             return { ok: true, existing_order: true, order_id: o.id, amount: brl(o.amount_cents + (o.bump_cents || 0)), pix_sent_after_your_message: true, hint: "já existia um pedido aguardando pagamento; reenviei o mesmo Pix (nenhuma cobrança nova)" };
           }
         }
@@ -633,7 +633,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
     case "resend_pix": {
       const o = await orderFor(t);
       if (!o || o.status !== "pendente" || !o.pix_code) return { ok: false, error: "sem_pix_pendente" };
-      if (!t.dry) t.queue.push({ text: `Pix copia e cola 👇\n\n${o.pix_code}` });
+      if (!t.dry) t.queue.push({ text: o.pix_code });
       return { ok: true, order_id: o.id, amount: brl(o.amount_cents + (o.bump_cents || 0)) };
     }
     case "check_payment": {
@@ -792,7 +792,7 @@ function systemPrompt(t: Turn, channel: string) {
   const lines = (x?: string) => (x || "").split("\n").map((s) => s.trim()).filter(Boolean).map((s) => "- " + s.replace(/^-\s*/, "")).join("\n");
   return `${identityBlock(id, channel)}
 
-${responseRules(id, channel, /^\d+$/.test(first) ? "" : first)}
+${responseRules(id, channel, "")}
 
 # MISSÃO E OBJETIVOS
 ${(ai.mission || "").trim() || "Atender bem e vender quando fizer sentido para a pessoa."}
@@ -803,7 +803,7 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 # REGRAS COMERCIAIS (o sistema valida tudo)
 - Preços, prévias, pedidos, Pix, pagamentos e entregas: SEMPRE pelas ferramentas. Nunca invente preço, item, desconto, status de pagamento ou entrega.
 - Fale de produtos só depois de search_content (ou search_photos / search_videos / search_packs). Descreva só o que a ferramenta devolveu: nunca invente arquivos, cenas ou descrições. O que vem num pack: get_pack_details. Para preço ou proposta do cliente, use calculate_offer e siga o resultado (aceitar ou contrapropor exatamente o valor retornado).
-- Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. Se ela já pediu o Pix ("manda o pix", "quero, pode gerar") e o item e o preço estão claros, gere NA HORA — não pergunte de novo se pode gerar. O QR Code e o copia e cola são enviados pelo sistema logo depois da sua mensagem — não escreva código Pix.
+- Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. Se ela já pediu o Pix ("manda o pix", "quero, pode gerar") e o item e o preço estão claros, gere NA HORA — não pergunte de novo se pode gerar. O código copia e cola vai sozinho numa mensagem separada logo depois da sua — não escreva código Pix. Na sua mensagem diga algo curto e natural, ex.: "te mandei o pix aqui embaixo, é só copiar e colar no app do banco 😊".
 - "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado (use a frase "say" como base). Nunca diga que o dinheiro chegou sem payment_status APPROVED. Pagamento aprovado não significa entrega concluída.
 - PIX expirado/cancelado e a pessoa ainda quer → renew_pix. Desistiu antes de pagar → register_decision cancel (cancela o PIX).
 - LANÇAMENTOS: quando a pessoa perguntar por novidades (ou já comprou e a conversa permitir), use get_upcoming_launches e conte o teaser como uma historinha curta que gera expectativa ("semana que vem vou gravar…"), dizendo quando sai, e ofereça guardar (reserve_launch). Só o que está no teaser: nada inventado, nunca explícito, nunca parentes.
@@ -969,8 +969,11 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     // CONDUZIR: convite para o conteúdo espaçado (nunca no começo, nunca em duas mensagens seguidas)
     let instruction = PHASE_HINT[t.eng.phase as Phase];
     if (t.eng.phase === "CONDUZIR") {
-      const nudge = t.eng.eng.idle >= 2 && !(s.eng?.nudgedAt && (s.turns || 0) - s.eng.nudgedAt < 2);
-      instruction = nudge ? instruction : "responda curto e natural, como numa conversa entre pessoas. Desta vez NÃO convide para conteúdo e NÃO liste produtos.";
+      const early = (s.turns || 0) < 4; // começo de conversa: primeiro cria conexão
+      const nudge = !early && t.eng.eng.idle >= 2 && !(s.eng?.nudgedAt && (s.turns || 0) - s.eng.nudgedAt < 2);
+      instruction = nudge ? instruction : early
+        ? "começo de conversa: responda ao que a pessoa disse como gente de verdade, com interesse genuíno (ex.: reaja, comente, pergunte algo leve sobre ela). NÃO convide para conteúdo e NÃO liste produtos, a menos que ela pergunte."
+        : "responda curto e natural, como numa conversa entre pessoas. Desta vez NÃO convide para conteúdo e NÃO liste produtos.";
       if (nudge && !dry) s.eng = { ...s.eng, nudgedAt: s.turns || 0 };
     }
     (ctx as any).engagement = { interest_score: t.eng.eng.score, phase: t.eng.phase, instruction };
