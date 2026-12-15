@@ -3,6 +3,7 @@
 // Roda nas Edge Functions do Supabase com a chave de serviço (nunca no navegador)
 // =====================================================================
 import { stripEmoji } from "./identity.ts";
+import { confirmCallForOrder } from "./calls.ts";
 import { newTrace, writeTrace } from "./trace.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { searchContent, asPriceItem, inventoryLines, nextPreview, saveOrderItems, prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } from "./content.ts";
@@ -409,6 +410,12 @@ export async function fulfill(ws: string, orderId: string) {
   if (!claimed) return;
   // cancela recuperações pendentes deste lead
   await sb.from("jobs").update({ status: "cancelado" }).eq("workspace_id", ws).eq("kind", "recuperacao").eq("status", "pendente").in("payload->>orderId", [orderId]);
+  // chamada de vídeo: confirma o horário e avisa (não usa o texto de pós-venda dos planos)
+  if (order.items?.call_id) {
+    await confirmCallForOrder(ws, order, bot, lead || null, agent);
+    if (lead) await logMsg(lead, "sistema", `Pagamento confirmado: ${order.product_name} (${brl(order.amount_cents + (order.bump_cents || 0))})`);
+    return;
+  }
   if (!bot || !lead) return;
   const custom = !!order.items?.custom;
   const bought = custom

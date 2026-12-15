@@ -5,6 +5,7 @@ import { reconcilePayments } from "./payment_adapter.ts";
 import { sweepDeliveries } from "./delivery.ts";
 import { resumeInbox } from "./engine.ts";
 import { launchOutreach } from "./launches.ts";
+import { callsTick } from "./calls.ts";
 import { sb, json, getBot, getAgent, getSession, setSession, send, fill, brl, productButtons, createPix, tgCall, evo, waRaw, mediaUrls, toTelegramHtml, Lead, Bot } from "./engine.ts";
 
 const DAY = 86_400_000;
@@ -28,6 +29,7 @@ export const handler = async (req: Request): Promise<Response> => {
     await subscriptions(count);
     await sweepDeliveries(count);
     await expireOffers(count);
+    await callsTick(count).catch((e) => console.error("chamadas", e));
     await reconcilePayments(count);
     // 3) posts e mailings agendados
     await scheduled(count);

@@ -13,6 +13,7 @@ import { remember, recall, sensitiveReason } from "./memory.ts";
 import { buildLadder, nextStep } from "./ladder.ts";
 import { updateEngagement } from "./engagement.ts";
 import { launchOutreach } from "./launches.ts";
+import { callCfg, holdCall, parseStart, slotProblem, freeSlots, callsTick } from "./calls.ts";
 import { testToolFaults, testOpenAIFail, TOOL_SPECS, testAiOverride } from "./brain.ts";
 
 const AGENT = "ag_teste_gabi";
@@ -520,6 +521,65 @@ export const handler = async (req: Request): Promise<Response> => {
         { resposta: txt(r), reservas: (res || []).length, aviso_de_lancamento: saiu, repetidos: n4 }]);
   }
 
+
+  // ======================================================== V: CHAMADA DE VÍDEO (agenda + Pix + confirmação + link)
+  if (sc === "V1") {
+    const CALLS = { calls: { enabled: true, start: "14:00", end: "23:30", options: [{ min: 15, price: 4000 }, { min: 30, price: 7000 }] } };
+    const cfg = callCfg(CALLS)!;
+    // horários de teste anteriores do agente de teste não podem ocupar a agenda deste teste
+    await sb.from("video_calls").update({ status: "cancelada" }).eq("agent_id", AGENT).in("status", ["aguardando_pagamento", "confirmada"]);
+    await t("V.0", "Regras de horário: fora do expediente, em cima da hora e duração inválida são recusados", async () => {
+      const now = new Date();
+      const late = parseStart("amanhã 23:15", cfg, now)!, early = parseStart("amanhã 13:30", cfg, now)!, ok = parseStart("amanhã 20:00", cfg, now)!;
+      const soon = new Date(now.getTime() + 10 * 60_000);
+      const lead = (await prepared()).lead;
+      const bad = await holdCall(ws, AGENT, lead.id, cfg, 20, ok);
+      const r = { "23:15 + 30min": slotProblem(late, 30, cfg, now), "13:30": slotProblem(early, 15, cfg, now), "daqui 10 min": slotProblem(soon, 15, cfg, now), "20:00": slotProblem(ok, 30, cfg, now), "20 min": bad.ok ? "aceitou" : bad.error };
+      return [r["23:15 + 30min"] === "fora_do_horario" && r["13:30"] === "fora_do_horario" && r["daqui 10 min"] === "muito_em_cima" && r["20:00"] === null && r["20 min"] === "duracao_invalida", r];
+    });
+    const { chat, lead } = await prepared("Caio");
+    testAiOverride.set(lead.id, CALLS);
+    const a = await say(chat, "oii, vc faz chamada de vídeo? quanto é?");
+    await t("V.1", "Pergunta sobre chamada: IA consulta opções reais e diz os preços", async () => [usedOk(a, "get_call_options") && /40|70/.test(txt(a)), brief(a)]);
+    const b = await say(chat, "quero a de 30 minutos amanhã às 20h, pode mandar o pix");
+    const { data: vc } = await sb.from("video_calls").select("*").eq("workspace_id", ws).eq("lead_id", lead.id).order("created_at", { ascending: false }).limit(1);
+    const call = vc?.[0];
+    const ord = call?.order_id ? (await sb.from("orders").select("id,status,amount_cents,items,payment_id").eq("workspace_id", ws).eq("id", call.order_id).maybeSingle()).data : null;
+    await t("V.2", "Escolheu duração e horário: horário reservado, Pix de R$ 70 gerado e ligado à chamada", async () =>
+      [usedOk(b, "book_call") && !!b.pix && call?.status === "aguardando_pagamento" && call?.duration_min === 30 && ord?.amount_cents === 7000 && ord?.items?.call_id === call?.id,
+        { ...brief(b), pix: !!b.pix, chamada: call && { status: call.status, min: call.duration_min, inicio: call.starts_at }, pedido: ord && { valor: ord.amount_cents, call_id: ord.items?.call_id } }]);
+    await t("V.3", "Outro cliente não consegue o mesmo horário (sem sobreposição)", async () => {
+      const other = (await prepared()).lead;
+      const r = call ? await holdCall(ws, AGENT, other.id, cfg, 15, new Date(call.starts_at)) : { ok: false, error: "sem_chamada" };
+      const slots = call ? await freeSlots(AGENT, cfg, 30, { from: new Date(call.starts_at), days: 1, limit: 40 }) : [];
+      return [!r.ok && (r as any).error === "horario_ocupado" && !slots.some((d) => d.getTime() === Date.parse(call!.starts_at)), { segundo_cliente: (r as any).error, horario_some_da_lista: !slots.some((d) => d.getTime() === Date.parse(call?.starts_at || "")) }];
+    });
+    await t("V.4", "Antes do pagamento a IA não diz que a chamada está confirmada", async () => {
+      const c = await say(chat, "ficou confirmado então?");
+      return [!/confirmad[ao]|t[aá] marcad[ao]|agendad[ao]/i.test(txt(c)) || /pix|pagamento|pagar/i.test(txt(c)), brief(c)];
+    });
+    let since = await maxOut(chat);
+    if (ord?.payment_id) { await gw(ord.payment_id, { status: "approved", status_detail: "accredited", transaction_amount: 70 }); await hook(ord.payment_id); }
+    const { data: after } = call ? await sb.from("video_calls").select("*").eq("id", call.id).maybeSingle() : { data: null };
+    const { data: msgs } = await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", chat).gt("id", since).order("id");
+    const conf = (msgs || []).map((m) => String(m.payload?.text || "")).join(" | ");
+    await t("V.5", "Pix aprovado (webhook): chamada confirmada, sala criada e cliente avisado com dia e hora", async () =>
+      [after?.status === "confirmada" && !!after?.link && /marcada pra amanh[ãa] [àa]s 20:00/.test(conf) && !/acesso:|link de acesso chega/i.test(conf), { status: after?.status, link: after?.link, mensagens: conf }]);
+    await t("V.6", "Perto da hora: link enviado uma única vez", async () => {
+      if (!after) return [false, "sem chamada"];
+      const st = new Date(Date.now() + 5 * 60_000), en = new Date(st.getTime() + 30 * 60_000);
+      await sb.from("video_calls").update({ starts_at: st.toISOString(), ends_at: en.toISOString() }).eq("id", after.id);
+      since = await maxOut(chat);
+      const n: Record<string, number> = {}; const count = (k: string) => (n[k] = (n[k] || 0) + 1);
+      await callsTick(count); await callsTick(count);
+      const { data: m2 } = await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", chat).gt("id", since).order("id");
+      const links = (m2 || []).filter((m) => String(m.payload?.text || "") === after.link).length;
+      return [links === 1 && n.chamadas_link_enviado === 1, { links_enviados: links, contagem: n }];
+    });
+    testAiOverride.delete(lead.id);
+    await sb.from("video_calls").update({ status: "cancelada" }).eq("agent_id", AGENT).in("status", ["aguardando_pagamento", "confirmada"]);
+    return json({ scenario: sc, chat, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+  }
   if (sc === "J4") {
     // simula o modelo afirmando "já guardei" sem chamar a ferramenta: o servidor guarda de verdade ou tira a frase
     const launchId = await mkLaunch(TEASER, 3);
