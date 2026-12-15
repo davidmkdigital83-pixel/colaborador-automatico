@@ -1,0 +1,3 @@
+# O BarberPro é um app separado (Next.js), publicado em outro projeto
+# da Vercel com Root Directory = barberpro. Não sobe junto com o painel.
+barberpro

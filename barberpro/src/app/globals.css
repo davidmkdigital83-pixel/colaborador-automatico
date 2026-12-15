@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #0f0f14;
+  --card: #1c1c26;
+  --border: #2a2a38;
+  --text: #e8e8ef;
+  --accent: #2f9bff;
+  --green: #34d399;
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-[#2a2a38] bg-[#1c1c26] p-5;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#2f9bff] px-5 py-2.5 font-semibold text-white transition hover:bg-[#1f8ae8] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-green {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#34d399] px-5 py-2.5 font-semibold text-[#0f0f14] transition hover:bg-[#2bc184] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-outline {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-[#2a2a38] bg-transparent px-5 py-2.5 font-semibold text-[#e8e8ef] transition hover:border-[#2f9bff] hover:text-[#2f9bff];
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-[#2a2a38] bg-[#0f0f14] px-3.5 py-2.5 text-[#e8e8ef] outline-none transition placeholder:text-[#e8e8ef]/40 focus:border-[#2f9bff];
+  }
+
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-[#e8e8ef]/80;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-[#2a2a38] bg-[#1c1c26] px-4 py-2 text-sm font-semibold text-[#e8e8ef] transition hover:border-[#2f9bff] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .muted {
+    @apply text-[#9aa0b0];
+  }
+}
