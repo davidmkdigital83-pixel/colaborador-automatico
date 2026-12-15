@@ -237,9 +237,10 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
   if (offered == null) {
     const chosen = t.s.free.suggested[key];
     if (chosen) { // a pessoa escolheu um degrau que a Gabi mostrou: vale o preço do degrau
-      await save(chosen, "PRESENTED", "OFERTA_APRESENTADA", "ladder_step");
-      return { ok: true, mode: "valor_livre", items: names, price: brl(chosen), price_reais: chosen / 100, worth: base > chosen ? brl(base) : undefined,
-        next: "confirme esse valor; se a pessoa topar, chame calculate_offer com offered_reais=" + chosen / 100 + " e gere o Pix" };
+      const wants = /\b(quero|manda|mande|fecha|fechado|fechou|pode (ser|mandar|gerar)|bora|topo|aceito|vou querer|esse|essa|pix)\b/i.test(t.userText || "");
+      await save(chosen, wants ? "ACCEPTED" : "PRESENTED", wants ? "ACEITACAO" : "OFERTA_APRESENTADA", "ladder_step");
+      return { ok: true, mode: "valor_livre", accept: wants, items: names, item_ids: ids, price: brl(chosen), price_reais: chosen / 100, worth: base > chosen ? brl(base) : undefined,
+        next: wants ? `a pessoa escolheu este degrau: gere o Pix com generate_pix(item_ids destes itens, amount_reais=${chosen / 100})` : `confirme; se a pessoa topar, generate_pix(item_ids destes itens, amount_reais=${chosen / 100})` };
     }
     await save(base, "PRESENTED", "OFERTA_APRESENTADA", "present_price");
     const up = offerStep(nextStep(ladder, base, list.length));
@@ -287,7 +288,10 @@ async function freeSurprisePix(t: Turn, args: any) {
   if (!said.has(amount) && said.has(Number(args.amount_reais))) amount = Number(args.amount_reais); // veio em centavos
   if (!Number.isFinite(amount) || amount < rules.freeMin) return { ok: false, error: "abaixo_do_minimo", hint: `o mínimo é ${brl(rules.freeMin)}` };
   const approved = said.has(amount) || (t.s.lastOffer?.surprise && t.s.lastOffer.amount === amount);
-  if (!approved) return { ok: false, error: "valor_nao_aprovado", hint: "use o valor que a pessoa disse" };
+  if (!approved) {
+    const tier = Object.entries(t.s.free?.suggested || {}).find(([, v]) => v === amount);
+    return { ok: false, error: "valor_nao_aprovado", hint: tier ? `esse valor é de um degrau com itens definidos: use generate_pix com item_ids=${JSON.stringify(tier[0].split("+"))} e amount_reais=${amount / 100} (sem surprise)` : "use o valor que a pessoa disse" };
+  }
   if (t.dry) { t.s.dryCharge = { items: ["surpresa"], amount: amount / 100 }; return { ok: true, simulated: true, amount: brl(amount) }; }
   // já existe PIX pendente desse cliente com esse valor → reenvia o mesmo (sem nova cobrança)
   const { data: o } = await sb.from("orders").select("id,pix_code,amount_cents,bump_cents").eq("workspace_id", ws).eq("lead_id", t.lead.id).eq("status", "pendente")
