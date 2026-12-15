@@ -486,12 +486,13 @@ export const handler = async (req: Request): Promise<Response> => {
     const p = await backendOrder(lead, [PHOTO], 1500);
     await gw(p.payment_id, { status: "approved", status_detail: "accredited" }); await hook(p.payment_id);
     const r1 = await say(chat, "e aí gabi, tem novidade vindo por aí?");
+    const { data: res0 } = await sb.from("launch_reservations").select("lead_id").eq("launch_id", launchId).eq("lead_id", lead.id);
     const r2 = await say(chat, "nossa, quero sim! guarda um pra mim");
     const { data: res } = await sb.from("launch_reservations").select("lead_id").eq("launch_id", launchId).eq("lead_id", lead.id);
     await sb.from("content_launches").update({ status: "cancelado" }).eq("id", launchId);
     await t("J.1", "Cliente pergunta por novidade: Gabi conta o teaser (sem inventar) e guarda quando ele pede", async () =>
-      [usedOk(r1, "get_upcoming_launches") && /praia|p[oô]r do sol|amigas|surpres/i.test(txt(r1)) && !/\b(tio|primo|irm[aã]|pai|m[aã]e)\b/i.test(txt(r1)) && usedOk(r2, "reserve_launch") && (res || []).length === 1,
-        { teaser_contado: txt(r1), reserva: txt(r2), reservado_no_banco: (res || []).length }]);
+      [usedOk(r1, "get_upcoming_launches") && /praia|p[oô]r do sol|amigas|surpres/i.test(txt(r1)) && !/\b(tio|primo|irm[aã]|pai|m[aã]e)\b/i.test(txt(r1)) && (res0 || []).length === 0 && !/\b(guardei|reservei)\b/i.test(txt(r1)) && (res || []).length === 1,
+        { teaser_contado: txt(r1), reservado_antes_de_pedir: (res0 || []).length, reserva: txt(r2), reservado_no_banco: (res || []).length }]);
   }
   if (sc === "J2") {
     const launchId = await mkLaunch(TEASER, 2);
