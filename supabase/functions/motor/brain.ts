@@ -5,6 +5,7 @@
 import { beforeTool, checkReply, factsOf, allowedValues, Blocked } from "./guard.ts";
 import { remember, recall } from "./memory.ts";
 import { buildLadder, nextStep, describe, Tier } from "./ladder.ts";
+import { updateEngagement, PHASE_HINT, Phase } from "./engagement.ts";
 import { writeTrace, newTrace, TraceData } from "./trace.ts";
 import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
 import { agentLog, getMemory, saveMemory } from "./content.ts";
@@ -27,7 +28,7 @@ type Item = { id: string; kind: string; name: string; description?: string | nul
 type ToolLog = { tool: string; ok: boolean; ms: number; error?: string };
 export type Turn = {
   bot: Bot; lead: Lead; agent: any; products: any[]; ai: any; s: any; sec: any; dry: boolean;
-  queue: Out[]; tools: ToolLog[]; results?: { tool: string; res: any }[]; blocked?: Blocked[]; trace?: string; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string; raisedThisTurn?: boolean;
+  queue: Out[]; tools: ToolLog[]; eng?: any; results?: { tool: string; res: any }[]; blocked?: Blocked[]; trace?: string; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string; raisedThisTurn?: boolean;
 };
 
 /** Só para as rotas de teste: força opções do agente para um contato de teste (ex.: modo de preço). */
@@ -843,13 +844,13 @@ Depois de usar as ferramentas necessárias, responda SOMENTE com um JSON:
  "replies": ["1 ou 2 mensagens curtas"], "summary": "1 frase com o que a pessoa disse ou decidiu (sem valores que não vieram das ferramentas)"}`;
 }
 
-async function callOpenAI(key: string, model: string | undefined, messages: any[], withTools: boolean) {
+async function callOpenAI(key: string, model: string | undefined, messages: any[], withTools: boolean, maxTokens = 450) {
   const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 35_000);
   try {
     const r = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST", signal: ctrl.signal,
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model: model || "gpt-4o-mini", temperature: 0.6, max_tokens: 450, messages, response_format: { type: "json_object" },
+      body: JSON.stringify({ model: model || "gpt-4o-mini", temperature: 0.6, max_tokens: maxTokens, messages, response_format: { type: "json_object" },
         ...(withTools ? { tools: TOOL_SPECS.map((f) => ({ type: "function", function: f })), tool_choice: "auto", parallel_tool_calls: true } : {}) }),
     });
     const j = await r.json().catch(() => ({}));
@@ -900,17 +901,24 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
 
   // economia: quem enrola depois do Pix ou só conversa sem comprar recebe uma despedida e a IA para (o pagamento reabre)
   if (!dry) {
-    const maxTurns = Number(ai.maxTurns ?? 25), maxAfterPix = Number(ai.maxAfterPix ?? 4);
+    const maxAfterPix = Number(ai.maxAfterPix ?? 4);
+    // trava de segurança: mensagens SEM nenhum sinal de compra seguidas (a nota de interesse zera isso a cada sinal)
+    const maxIdle = Number(ai.maxIdle ?? ai.maxTurns ?? 25);
     s.turns = (s.turns || 0) + 1;
     const pend = s.lastOrder ? (await sb.from("orders").select("status").eq("workspace_id", lead.workspace_id).eq("id", s.lastOrder).maybeSingle()).data : null;
     const pixPending = pend?.status === "pendente";
     s.afterPix = pixPending ? (s.afterPix || 0) + 1 : 0;
-    if ((maxAfterPix > 0 && s.afterPix > maxAfterPix) || (maxTurns > 0 && s.turns > maxTurns)) {
+    const { count: paidCount } = await sb.from("orders").select("id", { count: "exact", head: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("status", "pago");
+    const up = updateEngagement(s.eng, text, paidCount || 0, { closeAfterIdle: Number(ai.closeAfterIdle ?? 8), buyerFloor: 50 });
+    s.eng = up.eng; t.eng = up;
+    const idleCap = up.buyer ? maxIdle * 2 : maxIdle;
+    const why = maxAfterPix > 0 && s.afterPix > maxAfterPix ? "enrolou apos o pix" : up.stop ? "sem interesse apos a oferta final" : maxIdle > 0 && up.eng.idle > idleCap ? "limite de conversa sem interesse" : "";
+    if (why) {
       await setSession(lead, s);
       await sb.from("conversations").update({ handler: "encerrado", current_stage: "CLOSED" }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
-      await agentLog(lead.workspace_id, lead.id, bot.agent_id, "parou_de_responder", true, { motivo: pixPending ? "enrolou apos o pix" : "limite de mensagens", turnos: s.turns, trace_id: trace });
-      const out = await send(bot, lead, { text: fill((ai.stopText || "").trim() || (pixPending ? "Fico no aguardo do seu pagamento 😉 Assim que cair, te libero na hora." : "Quando decidir, é só me chamar por aqui 😉"), lead) });
-      await finish({ outcome: "parou", replies: 1 });
+      await agentLog(lead.workspace_id, lead.id, bot.agent_id, "parou_de_responder", true, { motivo: why, turnos: s.turns, nota: s.eng?.score, trace_id: trace });
+      const out = await send(bot, lead, { text: fill((ai.stopText || "").trim() || (pixPending ? "Fico no aguardo do seu pagamento 😉 Assim que cair, te libero na hora." : "Foi bom conversar com você 😊 Quando quiser ver alguma coisa, é só me chamar por aqui."), lead) });
+      await finish({ outcome: "parou", replies: 1, intentScore: s.eng?.score, phase: "ENCERRADO" });
       return out;
     }
   }
@@ -940,6 +948,9 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   if (!dry && /(n[aã]o (me )?(mand[ae]|envi[ae]) mais( mensage)?|para(r)? de me mandar|pare de (me )?mandar|n[aã]o quero (mais )?receber|me tira (da|dessa) lista)/i.test(text)) await optOut(lead.workspace_id, lead.id);
   const channel = bot.platform === "telegram" ? "Telegram" : "WhatsApp";
   const ctx = await getContext(t);
+  if (t.eng) (ctx as any).engagement = { interest_score: t.eng.eng.score, phase: t.eng.phase, instruction: PHASE_HINT[t.eng.phase as Phase] };
+  const cheapTurn = !!t.eng?.cheap && !dry && t.eng.phase !== "VENDER";
+  const turnModel = cheapTurn ? String(ai.cheapModel || "gpt-4.1-nano") : sec.openai_model;
   s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-16);
   const messages: any[] = [
     { role: "system", content: systemPrompt(t, channel) },
@@ -949,7 +960,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
 
   let final: any = null;
   for (let round = 0; round < 5 && !final; round++) {
-    const r: any = testOpenAIFail.has(lead.id) ? { ok: false, status: 503, error: "falha simulada" } : await callOpenAI(sec.openai_key, sec.openai_model, messages, round < 4);
+    const r: any = testOpenAIFail.has(lead.id) ? { ok: false, status: 503, error: "falha simulada" } : await callOpenAI(sec.openai_key, turnModel, messages, round < 4, cheapTurn ? 220 : 450);
     if (!r.ok || !r.msg) { console.error("openai", r.status, r.error); break; }
     if (r.msg.tool_calls?.length) {
       messages.push({ role: "assistant", content: r.msg.content || null, tool_calls: r.msg.tool_calls });
@@ -1034,5 +1045,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   await sb.from("conversations").update({ current_stage: state }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id);
   if (final?.summary) await summarizeConversation(lead.workspace_id, lead.id, String(final.summary));
   await agentLog(lead.workspace_id, lead.id, bot.agent_id, "turno", true, { intents, state, action, tools: t.tools, enviados: t.queue.length, trace_id: trace, bloqueios: t.blocked?.length ? t.blocked.map((x) => x.rule) : undefined });
-  await finish({ intents, state, action, tools: t.tools, results: t.results, blocked: t.blocked, replies: replies.length, attachments: t.queue.length, outcome: final ? "ok" : "sem_resposta_do_modelo" });
+  if (t.eng?.phase === "FECHAR" && !dry) { s.eng = { ...s.eng, closeOffered: true }; await setSession(lead, s); }
+  await finish({ intents, state, action, tools: t.tools, results: t.results, blocked: t.blocked, replies: replies.length, attachments: t.queue.length, outcome: final ? "ok" : "sem_resposta_do_modelo",
+    intentScore: t.eng?.eng.score, phase: t.eng?.phase, model: turnModel || "padrao" });
 }

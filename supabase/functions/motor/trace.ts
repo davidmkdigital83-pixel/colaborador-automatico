@@ -7,7 +7,7 @@ export const newTrace = () => "tr_" + crypto.randomUUID().replace(/-/g, "").slic
 export type TraceData = {
   trace: string; ws: string; leadId: string; botId?: string | null; channel?: string; started: number; startedIso: string;
   intents?: string[]; state?: string; action?: string; tools?: { tool: string; ok: boolean; ms?: number; error?: string }[];
-  blocked?: unknown[]; replies?: number; attachments?: number; results?: { tool: string; res: any }[]; outcome?: string; error?: string;
+  blocked?: unknown[]; replies?: number; intentScore?: number; phase?: string; model?: string; attachments?: number; results?: { tool: string; res: any }[]; outcome?: string; error?: string;
 };
 
 export async function writeTrace(d: TraceData) {
@@ -21,6 +21,7 @@ export async function writeTrace(d: TraceData) {
       tools: (d.tools || []).map((t) => ({ tool: t.tool, ok: t.ok, ms: t.ms, error: t.error })), blocked: d.blocked || [],
       replies_sent: d.replies || 0, attachments_sent: d.attachments || 0, order_ids: orderIds, payment_ids: paymentIds,
       outcome: d.outcome || "ok", error: d.error || null, ms: Date.now() - d.started,
+      intent_score: d.intentScore ?? null, phase: d.phase || null, model: d.model || null,
     });
     // liga as mensagens desta interação (entrada que disparou o turno + respostas) e os pedidos criados nela
     if (conv?.id) {

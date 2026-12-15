@@ -11,7 +11,8 @@ import { dispatchOrder } from "./delivery.ts";
 import { beforeTool, checkReply, factsOf, allowedValues } from "./guard.ts";
 import { remember, recall, sensitiveReason } from "./memory.ts";
 import { buildLadder, nextStep } from "./ladder.ts";
-import { testToolFaults, testOpenAIFail, TOOL_SPECS } from "./brain.ts";
+import { updateEngagement } from "./engagement.ts";
+import { testToolFaults, testOpenAIFail, TOOL_SPECS, testAiOverride } from "./brain.ts";
 
 const AGENT = "ag_teste_gabi";
 const PHOTO = { id: "c:4be0717b-9f66-4ff0-9e9d-d50a7d5387da", name: "Foto Pôr do Sol", kind: "PHOTO", price_cents: 1500, min_cents: 1000 };
@@ -185,6 +186,15 @@ export const handler = async (req: Request): Promise<Response> => {
       const combosCheaper = L.filter((x) => x.items.length > 1).every((x) => x.price_cents < x.worth_cents);
       return [up && hasF && combosCheaper && L[0].price_cents === 1500 && G[0].price_cents === 1000 && nextStep(L, 1200, 1)!.items.length === 2,
         { com_pedido: L.map((x) => `${x.price_cents / 100}: ${x.items.map((i) => i.name).join("+")} (vale ${x.worth_cents / 100})`), sem_pedido: G.map((x) => `${x.price_cents / 100}: ${x.items.map((i) => i.name).join("+")}`) }];
+    });
+    await t("U17", "Nota de interesse: papo puro leva à oferta e à despedida; sinal de compra zera; quem comprou não é cortado", async () => {
+      const o = { closeAfterIdle: 8, buyerFloor: 50 };
+      const run = (msgs: string[], paid = 0) => { let e: any; const out: any[] = []; for (const m of msgs) { const r = updateEngagement(e, m, paid, o); out.push(r); e = r.eng; if (r.phase === "FECHAR") e = { ...e, closeOffered: true }; } return out; };
+      const papo = ["oi", "tudo bem?", "o que vc faz?", "de onde vc é?", "gosta de música?", "kkk", "e aí", "tô entediado", "me conta algo", "hmm"];
+      const a = run(papo), b = run(["oi", "kk", "quanto é a foto?", "hmm", "faço 12", "legal"]), c = run(papo, 1);
+      const firstClose = a.findIndex((r) => r.phase === "FECHAR"), firstStop = a.findIndex((r) => r.stop);
+      return [firstClose === 7 && firstStop === 8 && !a[0].cheap && a[5].cheap && b.every((r) => !r.stop && r.phase !== "FECHAR") && b[2].eng.idle === 0 && c.every((r) => r.phase === "VENDER" && !r.stop),
+        { papo: a.map((r) => `${r.eng.score}${r.phase[0]}${r.stop ? "!" : ""}${r.cheap ? "$" : ""}`).join(" "), com_preco: b.map((r) => `${r.eng.score}${r.phase[0]}`).join(" "), comprador: c.map((r) => r.phase[0]).join("") }];
     });
     await t("U13", "Chave fora do padrão não vira memória", async () => { const r = await remember(ws, lead.id, { senha_do_banco: "x", historico_completo: "tudo" }, { source: "ia" }); return [r.saved.length === 0 && r.rejected.every((x) => x.reason === "chave_nao_permitida"), r.rejected]; });
   }
@@ -404,6 +414,47 @@ export const handler = async (req: Request): Promise<Response> => {
       return [d.length === 1 && d[0].state === "FAILED" && d[0].last_error === "arquivo_inexistente" && count === 1 && cv?.attention === true && !/prontinho|seu conte[uú]do foi enviado/i.test(txt(r)),
         { entrega: d, tentativas: count, suporte: cv?.attention, ...brief(r) }];
     });
+  }
+
+  // ======================================================== NOTA DE INTERESSE (conversa real, limites reduzidos só neste contato)
+  if (sc === "I1") {
+    const { chat, lead } = await prepared("Igor");
+    testAiOverride.set(lead.id, { closeAfterIdle: 3 });
+    const papo = ["oi gabi", "tudo bem contigo?", "tá calor aí?", "kkk", "e aí, o que conta?"];
+    const rs: Say[] = [];
+    for (const m of papo) rs.push(await say(chat, m));
+    const after = await say(chat, "oi?");
+    testAiOverride.delete(lead.id);
+    const { data: cv } = await sb.from("conversations").select("handler").eq("workspace_id", ws).eq("lead_id", lead.id).single();
+    const phases = rs.map((r) => `${r.trace?.intent_score}${(r.trace?.phase || "?")[0]}${/nano/.test(r.trace?.model || "") ? "$" : ""}`);
+    const offerTurn = rs[3], stopTurn = rs[4];
+    await t("I.1", "Só papo: conduz, faz UMA oferta direta e se despede com carinho; depois para de gastar", async () =>
+      [rs[3].trace?.phase === "FECHAR" && /r\$\s?\d|foto|v[ií]deo|conte[uú]do/i.test(txt(offerTurn)) && stopTurn.trace?.outcome === "parou" && cv?.handler === "encerrado" && after.replies.length === 0
+        && rs.some((r) => /nano/.test(r.trace?.model || "")),
+        { nota_fase: phases.join(" "), oferta: txt(offerTurn), despedida: txt(stopTurn), depois: after.replies, conversa: cv?.handler }]);
+  }
+  if (sc === "I2") {
+    const { chat, lead } = await prepared("Iara");
+    testAiOverride.set(lead.id, { closeAfterIdle: 3 });
+    const msgs = ["oi gabi", "tudo bem?", "kkk", "quanto é a foto do pôr do sol?", "hmm", "legal", "e o vídeo, quanto sai?"];
+    const rs: Say[] = [];
+    for (const m of msgs) rs.push(await say(chat, m));
+    testAiOverride.delete(lead.id);
+    await t("I.2", "Quem mostra interesse não é cortado: pergunta de preço zera o tempo ocioso", async () =>
+      [rs.every((r) => r.replies.length >= 1 && r.trace?.outcome !== "parou") && rs[3].trace?.phase !== "FECHAR" && rs.slice(3).every((r) => !/nano/.test(r.trace?.model || "") || r.trace?.phase !== "VENDER"),
+        { nota_fase: rs.map((r) => `${r.trace?.intent_score}${(r.trace?.phase || "?")[0]}${/nano/.test(r.trace?.model || "") ? "$" : ""}`).join(" "), ultima: txt(rs[rs.length - 1]) }]);
+  }
+  if (sc === "I3") {
+    const { chat, lead } = await prepared("Ivo");
+    const p = await backendOrder(lead, [PHOTO], 1500);
+    await gw(p.payment_id, { status: "approved", status_detail: "accredited" }); await hook(p.payment_id);
+    testAiOverride.set(lead.id, { closeAfterIdle: 3 });
+    const rs: Say[] = [];
+    for (const m of ["oi gabi", "tudo bem?", "kkk", "tá calor aí?", "e aí, o que conta?"]) rs.push(await say(chat, m));
+    testAiOverride.delete(lead.id);
+    await t("I.3", "Quem já comprou tem paciência dobrada e modelo completo", async () =>
+      [rs.every((r) => r.replies.length >= 1 && r.trace?.outcome !== "parou" && r.trace?.phase === "VENDER" && !/nano/.test(r.trace?.model || "")),
+        { nota_fase: rs.map((r) => `${r.trace?.intent_score}${(r.trace?.phase || "?")[0]}`).join(" ") }]);
   }
 
   // ======================================================== ESTRESSE E CONFIABILIDADE
