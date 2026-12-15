@@ -987,6 +987,9 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   // validação central: a resposta não pode afirmar o que nenhuma ferramenta confirmou, nem citar valor não autorizado
   const did = (n: string) => t.tools.some((x) => x.tool === n && x.ok);
   const facts = factsOf(t.results || []);
+  // fatos que o SERVIDOR pôs no contexto (banco), nunca o texto do modelo: último pedido pago e entregue, sem outro pedido pendente
+  const lp = (ctx as any).last_paid_order, pend = (ctx as any).pending_order;
+  if (lp && !pend) { facts.approved = true; if (["SENT", "DELIVERED"].includes(lp.delivery_state)) facts.sent = true; }
   const allowed = allowedValues(t.catalog || [], t.results || [], customerNumbers(t), (s.hist || []).slice(-8).map((h: any) => String(h.content || "")));
   const chk = checkReply(replies, action, facts, allowed, t.blocked!);
   const fake = chk.changed && (t.blocked || []).some((x) => x.stage === "reply" && x.rule !== "valor_nao_autorizado");
