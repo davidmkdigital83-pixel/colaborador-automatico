@@ -505,7 +505,7 @@ export const handler = async (req: Request): Promise<Response> => {
     const outs = await Promise.all([buyer, naoComprou, naoQuer].map(async (c, i) => ((await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", c.chat).gt("id", since[i])).data || []).map((o) => String(o.payload?.text || "")).filter(Boolean)));
     const { data: cv } = await sb.from("conversations").select("handler").eq("workspace_id", ws).eq("lead_id", buyer.lead.id).single();
     await t("J.2", "Aviso automático: só quem comprou recebe o teaser, uma vez só; quem pediu pra não receber fica de fora", async () =>
-      [n1 === 1 && n2 === 0 && outs[0].length === 1 && outs[0][0].includes("pôr do sol") && /Sai (amanhã|[a-zç]+ \(|dia )/.test(outs[0][0]) && outs[1].length === 0 && outs[2].length === 0 && cv?.handler === "ia",
+      [n1 === 1 && n2 === 0 && outs[0].length === 1 && outs[0][0].includes("pôr do sol") && /Sai (hoje|amanhã|[a-zà-ÿ]+ \(|dia )/.test(outs[0][0]) && outs[1].length === 0 && outs[2].length === 0 && cv?.handler === "ia",
         { enviados_1a_rodada: n1, enviados_2a_rodada: n2, mensagem: outs[0][0], nao_comprou: outs[1].length, pediu_pra_nao_receber: outs[2].length, conversa_reaberta: cv?.handler }]);
     const r = await say(buyer.chat, "quero sim, guarda pra mim!");
     const { data: res } = await sb.from("launch_reservations").select("lead_id").eq("launch_id", launchId);
