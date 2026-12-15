@@ -2,6 +2,7 @@
 // Colaborador Automático — motor dos bots (núcleo compartilhado)
 // Roda nas Edge Functions do Supabase com a chave de serviço (nunca no navegador)
 // =====================================================================
+import { stripEmoji } from "./identity.ts";
 import { newTrace, writeTrace } from "./trace.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { searchContent, asPriceItem, inventoryLines, nextPreview, saveOrderItems, prepareDeliveries, runDeliveries, agentLog, getMemory, saveMemory } from "./content.ts";
@@ -256,7 +257,8 @@ export async function onStart(bot: Bot, lead: Lead, firstText = "") {
     const trivial = !t || t.startsWith("/start") || /^(oi+|ol[aá]+|opa|e a[ií]|eai|oie+|bom dia|boa tarde|boa noite|hey|hi|hello)[\s!.,?😊🙂👋]*$/i.test(t);
     if (!trivial) return onAiText(bot, lead, t);
     const tr = newTrace(), now = Date.now();
-    await send(bot, lead, { text: fill(ai.first || "Oi {primeiro_nome}! Como posso te ajudar?", lead) });
+    const first = fill(ai.first || "Oi! Tudo bem?", lead);
+    await send(bot, lead, { text: ai.noEmoji ? stripEmoji(first) || "oii, tudo bem?" : first });
     await writeTrace({ trace: tr, ws: lead.workspace_id, leadId: lead.id, botId: bot.id, channel: bot.platform, started: now, startedIso: new Date(now).toISOString(),
       intents: ["GREETING"], state: "GREETING", action: "CONTINUE_CONVERSATION", replies: 1, outcome: "saudacao_inicial" });
     return;
@@ -419,7 +421,9 @@ export async function fulfill(ws: string, orderId: string) {
   const { count: queued } = await sb.from("deliveries").select("id", { count: "exact", head: true }).eq("workspace_id", ws).eq("order_id", orderId);
   const aiContentSale = agent?.mode === "ia" && (hasContents || !!queued) && !bought.some((p: any) => p.kind === "plan");
   if (aiContentSale) {
-    const PAID = ["Caiu aqui ✅ Tá aí 👇", "Recebi aqui, obrigado(a)! 😊 Olha aí 👇", "Pagamento certinho ✅ Segue 👇", "Prontinho, caiu ✅ Tá aqui 👇"];
+    const PAID = agent?.ai?.noEmoji
+      ? ["caiu aqui, valeu demais! tá aí pra vc", "recebi aqui, prontinho. olha aí", "caiu certinho, tá aqui pra vc", "prontinho, já caiu. tá aí"]
+      : ["Caiu aqui ✅ Tá aí 👇", "Recebi aqui, valeu! Olha aí 👇", "Pagamento certinho ✅ Segue 👇", "Prontinho, caiu ✅ Tá aqui 👇"];
     await send(bot, lead, { text: String(agent?.ai?.paidText || "").trim() || PAID[Math.floor(Math.random() * PAID.length)] });
   }
   if (hasContents || queued) {

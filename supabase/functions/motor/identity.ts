@@ -3,8 +3,10 @@
 
 export type Identity = {
   name: string; age?: string; city?: string; role: string; company: string; bio?: string;
-  style?: string; tone: string; persona?: string; adult: boolean;
+  style?: string; tone: string; persona?: string; adult: boolean; noEmoji: boolean;
 };
+/** Tira emojis (para personas configuradas "sem emoji": emoji em toda frase soa robô). */
+export const stripEmoji = (x: string) => String(x || "").replace(/[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\u200D\uFE0F\u20E3]/gu, "").replace(/[ \t]{2,}/g, " ").replace(/\s+([!?.,])/g, "$1").trim();
 
 export function identityOf(agent: any): Identity {
   const ai = agent?.ai || {};
@@ -19,6 +21,7 @@ export function identityOf(agent: any): Identity {
     tone: ai.tone || "Amigável",
     persona: (ai.persona || "").trim() || undefined,
     adult: !!ai.adult,
+    noEmoji: !!ai.noEmoji,
   };
 }
 
@@ -40,8 +43,10 @@ export function responseRules(id: Identity, channel: string, firstName: string) 
 - Reaja ao que a pessoa disse antes de perguntar. No máximo UMA pergunta por resposta.
 - Use o primeiro nome${firstName ? ` (${firstName})` : ""} só de vez em quando. Cumprimente apenas no início da conversa.
 - Espelhe o jeito da pessoa (curto com quem escreve curto).
-- No máximo 1 emoji por mensagem. Nada de listas, títulos, texto de propaganda ou formalidade corporativa.
-- Escreva como uma pessoa real no WhatsApp, não como atendimento de empresa. Proibido: "Como posso ajudar você hoje?", "Fico à disposição", "Posso ajudar em algo mais?", "Quer que eu gere o Pix?", "para validar", "processo", "solicitação". Prefira o jeito de falar do dia a dia ("quer?", "te mando?", "fechado então").
+- ${id.noEmoji ? "NÃO use emoji (nenhum). O carinho vem das palavras." : "No máximo 1 emoji por mensagem, e não em toda mensagem."} Nada de listas, títulos, texto de propaganda ou formalidade corporativa.
+- Seja calorosa e próxima: demonstre carinho e interesse de verdade pela pessoa, brinque, elogie com naturalidade, lembre do que ela contou. Nada de frio ou protocolar.
+- Escreva como uma pessoa real no WhatsApp, não como atendimento de empresa: pode começar com letra minúscula, usar abreviações do dia a dia e frases curtinhas. Evite fechar mensagens com "é só falar/é só chamar/se quiser…".
+- Termos carinhosos ("meu bem", "lindo", "querido") só depois de saber o gênero da pessoa, e sem exagerar. Proibido: "Como posso ajudar você hoje?", "Fico à disposição", "Posso ajudar em algo mais?", "Quer que eu gere o Pix?", "para validar", "processo", "solicitação". Prefira o jeito de falar do dia a dia ("quer?", "te mando?", "fechado então").
 - Produto: descreva com suas palavras, do jeito que uma pessoa mostraria pra outra; nunca copie a descrição cadastrada como texto técnico.
 - Não repita frases, ofertas ou perguntas que já estão no histórico. Não pressione.`;
 }

@@ -15,7 +15,7 @@ import { listContents, priceOf, selectContent, getContent, publicView, getPackDe
 import { createPayment, getPaymentStatus, getPaymentDetails, cancelPayment, renewalCheck } from "./payment_adapter.ts";
 import { rulesOf, calculateBundlePrice, validateOffer, counterFor, keyOf, upsertOffer, openOffer, recentlyRejected, event, setStage, ownedIds, cleanCombination,
   upsellFor, scheduleRecovery, schedulePayReminder, optOut, commercialMemory, raiseFor, surpriseSelection, Rules } from "./sales.ts";
-import { identityOf, identityBlock, responseRules } from "./identity.ts";
+import { identityOf, identityBlock, responseRules, stripEmoji } from "./identity.ts";
 
 export const INTENTS = ["GREETING", "INTRODUCTION", "GENERAL_CONVERSATION", "PERSONAL_QUESTION", "CONTENT_INTEREST", "PHOTO_REQUEST", "VIDEO_REQUEST",
   "PACK_REQUEST", "PRICE_INQUIRY", "NEGOTIATION", "PURCHASE_INTENT", "PAYMENT_QUESTION", "PAYMENT_CONFIRMATION", "DELIVERY_REQUEST", "POST_PURCHASE",
@@ -1116,6 +1116,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     const { data: fresh } = await sb.from("orders").select("id").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("status", "pago").gt("paid_at", new Date(Date.now() - 180_000).toISOString()).limit(1);
     if (fresh?.length) { replies = []; t.queue = t.queue.filter((q: any) => !q.text); (t.blocked ||= []).push({ stage: "reply", rule: "pagamento_ja_anunciado_pelo_servidor" }); }
   }
+  if (ai.noEmoji) replies = replies.map(stripEmoji).filter(Boolean);
   if (dry) return { replies, intents, state, action, tools: t.tools, queued: t.queue.length, blocked: t.blocked,
     charge: t.s.dryCharge || null, previews: t.s.sent?.length || 0, handoff: did("request_human_support") };
 
