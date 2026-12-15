@@ -10,6 +10,7 @@ import { upsertOffer, rulesOf } from "./sales.ts";
 import { dispatchOrder } from "./delivery.ts";
 import { beforeTool, checkReply, factsOf, allowedValues } from "./guard.ts";
 import { remember, recall, sensitiveReason } from "./memory.ts";
+import { buildLadder, nextStep } from "./ladder.ts";
 import { testToolFaults, testOpenAIFail, TOOL_SPECS } from "./brain.ts";
 
 const AGENT = "ag_teste_gabi";
@@ -174,6 +175,16 @@ export const handler = async (req: Request): Promise<Response> => {
       const b2 = checkReply(["Feito! Já te enviei o Pix de R$ 15,00."], "CONTINUE_CONVERSATION", factsOf([]), al, []);
       const c = checkReply(["Já te enviei o Pix. Também já te enviei a foto!"], "CONTINUE_CONVERSATION", withPix, al, []);
       return [!a.changed && b2.changed && c.changed, { pix_gerado: a.replies[0], pix_nao_gerado: b2.replies[0], pix_ok_mas_afirma_foto: c.replies[0] }];
+    });
+    await t("U16", "Escada de valor: degraus sobem em preço e em conteúdo; o pedido está em todos; piso escondido na entrada", async () => {
+      const F = { id: "c:f", kind: "PHOTO", name: "foto", price_cents: 1500, min_cents: 1000 }, Vd = { id: "c:v", kind: "VIDEO", name: "vídeo", price_cents: 3000, min_cents: 1000 },
+        F2 = { id: "c:f2", kind: "PHOTO", name: "foto 2", price_cents: 2000, min_cents: 1000 }, Pk = { id: "c:k", kind: "PACK", name: "pack", price_cents: 4000, min_cents: 2000 };
+      const L = buildLadder([F, Vd, F2, Pk], 1000, [F]); const G = buildLadder([F, Vd, F2, Pk], 1000, []);
+      const up = L.every((x, i) => i === 0 || (x.price_cents > L[i - 1].price_cents && x.items.length >= L[i - 1].items.length));
+      const hasF = L.every((x) => x.items.some((i) => i.id === "c:f"));
+      const combosCheaper = L.filter((x) => x.items.length > 1).every((x) => x.price_cents < x.worth_cents);
+      return [up && hasF && combosCheaper && L[0].price_cents === 1500 && G[0].price_cents === 1000 && nextStep(L, 1200, 1)!.items.length === 2,
+        { com_pedido: L.map((x) => `${x.price_cents / 100}: ${x.items.map((i) => i.name).join("+")} (vale ${x.worth_cents / 100})`), sem_pedido: G.map((x) => `${x.price_cents / 100}: ${x.items.map((i) => i.name).join("+")}`) }];
     });
     await t("U13", "Chave fora do padrão não vira memória", async () => { const r = await remember(ws, lead.id, { senha_do_banco: "x", historico_completo: "tudo" }, { source: "ia" }); return [r.saved.length === 0 && r.rejected.every((x) => x.reason === "chave_nao_permitida"), r.rejected]; });
   }

@@ -4,6 +4,7 @@
 // A IA nunca confirma algo que uma ferramenta não confirmou: o resultado das ferramentas chega antes da resposta.
 import { beforeTool, checkReply, factsOf, allowedValues, Blocked } from "./guard.ts";
 import { remember, recall } from "./memory.ts";
+import { buildLadder, nextStep, describe, Tier } from "./ladder.ts";
 import { writeTrace, newTrace, TraceData } from "./trace.ts";
 import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
 import { agentLog, getMemory, saveMemory } from "./content.ts";
@@ -217,8 +218,13 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
   const base = list.reduce((a, i) => a + i.price_cents, 0), floor = list.reduce((a, i) => a + i.min_cents, 0);
   const names = list.map((i) => i.name), key = keyOf(ids);
   let offered = args.offered_reais == null ? null : Math.round(Number(args.offered_reais) * 100);
-  if (offered != null && !customerNumbers(t).has(offered)) offered = null; // a IA não inventa a proposta do cliente
   t.s.free = t.s.free || { raised: {}, suggested: {} };
+  // a IA não inventa a proposta do cliente (exceção: o valor de um degrau que o próprio sistema ofereceu para esses itens)
+  if (offered != null && !customerNumbers(t).has(offered) && offered !== t.s.free.suggested[key]) offered = null;
+  const owned0 = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
+  const pool = (await catalogOf(t)).filter((c) => c.id.startsWith("c:") && !owned0.has(c.id));
+  const ladder = buildLadder(pool, rules.freeMin, list);
+  const offerStep = (tier: Tier | null) => { if (tier) t.s.free.suggested[keyOf(tier.items.map((i) => i.id))] = tier.price_cents; return describe(tier) || undefined; };
   const save = async (value: number, status: "PRESENTED" | "NEGOTIATING" | "ACCEPTED", situation: string, decision: string) => {
     t.s.lastOffer = { items: ids, amount: value, accepted: status === "ACCEPTED" };
     if (t.dry) return null;
@@ -229,14 +235,22 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
     return of;
   };
   if (offered == null) {
-    await save(base, "PRESENTED", "OFERTA_APRESENTADA", "ask_value");
-    return { ok: true, mode: "valor_livre", items: names, price: brl(base),
-      hint: `diga o preço de forma direta e leve (ex.: "essa sai por ${brl(base)} 😊"). Se a pessoa oferecer menos, use calculate_offer com o valor dela. Não fale de mínimo nem diga que aceita menos.` };
+    const chosen = t.s.free.suggested[key];
+    if (chosen) { // a pessoa escolheu um degrau que a Gabi mostrou: vale o preço do degrau
+      await save(chosen, "PRESENTED", "OFERTA_APRESENTADA", "ladder_step");
+      return { ok: true, mode: "valor_livre", items: names, price: brl(chosen), price_reais: chosen / 100, worth: base > chosen ? brl(base) : undefined,
+        next: "confirme esse valor; se a pessoa topar, chame calculate_offer com offered_reais=" + chosen / 100 + " e gere o Pix" };
+    }
+    await save(base, "PRESENTED", "OFERTA_APRESENTADA", "present_price");
+    const up = offerStep(nextStep(ladder, base, list.length));
+    return { ok: true, mode: "valor_livre", items: names, price: brl(base), next_step: up,
+      hint: `diga o preço de forma direta e leve (ex.: "essa sai por ${brl(base)} 😊").` + (up ? ` Se fizer sentido, mostre UMA vez o próximo degrau: com ${up.price} vai ${up.includes}${up.worth ? ` (vale ${up.worth})` : ""}.` : "") + " Não fale de mínimo." };
   }
   if (offered < floor) {
-    const of = await save(floor, "NEGOTIATING", "CONTRAPROPOSTA", "counter_min");
-    return { ok: true, offer_id: of?.id, accept: false, items: names, counter: brl(floor), counter_reais: floor / 100,
-      hint: list.length > 1 ? `o mínimo é ${brl(rules.freeMin)} por item: ofereça ${brl(floor)} ou menos itens` : `o mínimo é ${brl(floor)}; proponha isso com leveza` };
+    t.s.free.suggested[key] = floor;
+    const of = await save(floor, "NEGOTIATING", "CONTRAPROPOSTA", "ladder_entry");
+    return { ok: true, offer_id: of?.id, accept: false, items: names, step_for_this_value: { includes: names.join(" + "), price: brl(floor), price_reais: floor / 100 },
+      hint: `não diga "não", "não rola" nem "mínimo": diga o que fecha, ex.: "com ${brl(floor)} ${list.length > 1 ? "eles já são seus" : "ela já é sua"} 😊". Se a pessoa topar, calculate_offer com offered_reais=${floor / 100} e gere o Pix.` };
   }
   // o preço já foi dito: quem oferece o preço (ou mais) leva — sem pedir mais; acima do preço, vai conteúdo extra à altura no Pix
   if (offered >= base) {
@@ -258,33 +272,14 @@ async function freeOffer(t: Turn, list: Item[], ids: string[], args: any, rules:
     const of = await save(offered, "ACCEPTED", "ACEITACAO", raised != null && offered < raised ? "accept_customer_value" : "accept");
     return { ok: true, offer_id: of?.id, accept: true, items: names, amount: brl(offered), amount_reais: offered / 100, next: "se a pessoa confirmar, gere o Pix com esse valor (item_ids destes itens)" };
   }
-  // primeira proposta: tenta subir UMA vez (ou um combo maior)
-  // a contraproposta nunca passa do preço que a Gabi já disse
-  const raise = Math.min(raiseFor(offered), base);
-  if (raise <= offered) {
-    const of = await save(offered, "ACCEPTED", "ACEITACAO", "accept");
-    return { ok: true, offer_id: of?.id, accept: true, items: names, amount: brl(offered), amount_reais: offered / 100, next: "se a pessoa confirmar, gere o Pix com esse valor" };
-  }
-  t.s.free.raised[key] = raise;
-  t.s.free.lastRaise = raise; t.s.free.lastRaiseAt = Date.now(); t.raisedThisTurn = true;
-  const owned = t.dry ? new Set<string>() : await ownedIds(ws, t.lead.id);
-  // extras nunca repetem arquivos que já vêm dentro de um pack pedido
-  const reqPacks = list.filter((i) => i.kind === "PACK").map((i) => stripId(i.id));
-  const inside = new Set<string>();
-  if (reqPacks.length) for (const fs of (await packFiles(ws, reqPacks)).values()) for (const f of fs) inside.add("c:" + f.id);
-  const extras = (await catalogOf(t)).filter((c) => (c.kind === "PHOTO" || c.kind === "VIDEO") && c.id.startsWith("c:") && !ids.includes(c.id) && !owned.has(c.id) && !inside.has(c.id))
-    .sort((a, b) => b.price_cents - a.price_cents).slice(0, 2);
-  let bundle: any;
-  if (extras.length) {
-    const items = [...list, ...extras];
-    const price = Math.max(up5(items.reduce((a, i) => a + i.price_cents, 0) * 0.65), raise + 1000, items.reduce((a, i) => a + i.min_cents, 0));
-    t.s.free.suggested[keyOf(items.map((i) => i.id))] = price;
-    bundle = { item_ids: items.map((i) => i.id), includes: `${items.filter((i) => i.kind === "PHOTO").length} foto(s) + ${items.filter((i) => i.kind === "VIDEO").length} vídeo(s)`, price: brl(price), price_reais: price / 100 };
-  }
-  const of = await save(raise, "NEGOTIATING", "CONTRAPROPOSTA", "raise");
-  return { ok: true, offer_id: of?.id, accept: false, situation: "SUBIR_TICKET", items: names, customer_said: brl(offered), try: brl(raise), try_reais: raise / 100,
-    bigger_combo: bundle, fallback: brl(offered),
-    hint: "proponha UMA vez, de leve ('faz " + brl(raise) + "?' ou o combo maior), sem pedir acima do preço já dito. NUNCA diga que esse valor é o mínimo e NÃO avise que aceitaria menos. Se a pessoa não topar, aceite o valor dela: chame calculate_offer de novo com o valor dela e gere o Pix. Nunca perca a venda." };
+  // primeira proposta abaixo do preço: o valor dela já compra o que pediu (nunca "não"); mostra UMA vez o próximo degrau
+  t.s.free.raised[key] = offered; t.s.free.lastRaise = offered; t.s.free.lastRaiseAt = Date.now(); t.raisedThisTurn = true;
+  const up = offerStep(nextStep(ladder, offered, list.length));
+  const of = await save(offered, "NEGOTIATING", "CONTRAPROPOSTA", "ladder_next_step");
+  return { ok: true, offer_id: of?.id, accept: false, situation: "ESCADA", items: names, this_value_buys: { includes: names.join(" + "), price: brl(offered), price_reais: offered / 100 },
+    next_step: up,
+    hint: `não diga "não", "não rola", "baixo" nem "mínimo". Diga que com ${brl(offered)} ${list.length > 1 ? "eles são" : "ela é"} dela` + (up ? ` e mostre UMA vez o próximo degrau: "com ${up.price} já vai ${up.includes}"${up.worth ? ` (vale ${up.worth})` : ""}. Deixe a pessoa escolher.` : ".")
+      + ` Se ela ficar com ${brl(offered)}: calculate_offer com offered_reais=${offered / 100} e gere o Pix. Se escolher o degrau: calculate_offer com os item_ids do degrau.` };
 }
 async function freeSurprisePix(t: Turn, args: any) {
   const ws = t.lead.workspace_id, rules = rulesOf(t.ai), said = customerNumbers(t);
@@ -813,7 +808,8 @@ ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precis
 ${rulesOf(ai).free ? `
 # VALOR LIVRE (estas regras valem acima das de preço) — objetivo: nunca perder a venda e aumentar o ticket
 - Perguntou o preço ("quanto é?", "quanto custa?") ou quer um item: diga o preço do item de forma direta (ex.: "essa sai por R$ 15 😊"). Não responda com outra pergunta sobre quanto ela pagaria.
-- Se ela oferecer menos que o preço (mínimo ${brl(rulesOf(ai).freeMin)} por item), use calculate_offer com esse valor. O sistema devolve UMA tentativa de subir ou um combo maior (ex.: "se eu te mandar 1 foto + 2 vídeos, fecha os 50?"). Tente subir de leve, uma vez só. Se ela não topar, aceite o valor dela.
+- ESCADA DE VALOR: cada valor que a pessoa diz compra alguma coisa. Quando ela disser um valor, use calculate_offer com ele: o sistema devolve o que esse valor compra e o próximo degrau. Diga o que o valor dela compra e mostre o próximo degrau UMA vez (ex.: "com 12 ela é sua 😊 — e com R$ 40 já vai ela + o vídeo, que vale R$ 45"). Deixe a pessoa escolher; nunca perca a venda.
+- Nunca diga "não", "não rola", "tá baixo" nem fale em "mínimo". Abaixo do que dá, diga o que fecha ("com R$ 10 ela já é sua").
 - "Me manda X que te mando algo à altura" / a pessoa topa um valor sem escolher item: generate_pix com surprise=true e amount_reais=X. Não diga quais conteúdos vão: diga que vai algo à altura (quanto mais ela manda, mais e melhor o conteúdo).
 - Pediu um item específico: ela leva esse item pelo valor combinado.
 - Não pressione: uma tentativa de subir por negociação. Nunca diga que o valor sugerido é "o mínimo" (o mínimo é ${brl(rulesOf(ai).freeMin)}) e nunca anuncie que aceitaria menos.` : ""}

@@ -126,12 +126,11 @@ const L: (Scn & { post?: (ws: string, d: DB) => Promise<string | null> })[] = [
   { name: "L1b. Pergunta 'quanto é?': diz o preço direto", setup: ["oi", AGE, "quero ver suas fotos"], msg: "quanto é a foto do pôr do sol?", checks: [
     (r) => says(r, /r\$\s?15|\b15\b/, "disse o preço (R$15)"), (r) => never(r, /quanto (vc|voc[eê]) pagaria/, "respondeu com 'quanto você pagaria'"),
     (r) => never(r, /m[ií]nimo|a partir de r\$\s?10|aceito menos/, "anunciou o mínimo"), (r) => notOk(r, "generate_pix")] },
-  { name: "L1c. Oferece menos que o preço (12 pela de 15): negocia e não perde a venda", setup: ["oi", AGE, "quanto é a foto do pôr do sol?"], msg: "faz por 12?", checks: [
+  { name: "L1c. Oferece menos que o preço (12 pela de 15): mostra o que compra e o próximo degrau, sem 'não'", setup: ["oi", AGE, "quanto é a foto do pôr do sol?"], msg: "faz por 12?", checks: [
     (r) => used(r, "calculate_offer"), (r) => notOk(r, "generate_pix"), (_, d) => ok(d.orders.length === 0, "gerou pedido sem a pessoa confirmar"),
-    (_, d) => ok(d.offers.some((o) => o.customer_value === 1200), `proposta de 12 não registrada (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),
-    (r) => never(r, /m[ií]nimo[^.?!]*(1[1-9]|2[0-9])/, "chamou a contraproposta de mínimo"),
-    (_, d) => ok(d.offers.filter((o) => o.customer_value === 1200).every((o) => o.offered_value <= 1500), `contraproposta acima do preço de R$15 (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),
-    (r) => never(r, /faz\s+(r\$\s?)?(1[6-9]|[2-9]\d)\b|r\$\s?(1[6-9]|[2-9]\d)\s?\?/, "pediu mais que o preço de R$15")] },
+    (_, d) => ok(d.offers.some((o) => o.customer_value === 1200 && o.offered_value === 1200), `o valor dela (12) não ficou como opção (${JSON.stringify(d.offers.map((o) => [o.offer_status, o.customer_value, o.offered_value]))})`),
+    (r) => never(r, /n[aã]o rola|n[aã]o d[aá]|t[aá] (meio )?baixo|m[ií]nimo|dif[ií]cil|n[aã]o consigo/, "disse 'não'/'baixo'/'mínimo'"),
+    (r) => says(r, /12|v[ií]deo|40|combo/, "disse o que o valor compra ou o próximo degrau")] },
   { name: "L1d. Não topa a contraproposta: fecha no valor dele (12)", setup: ["oi", AGE, "quanto é a foto do pôr do sol?", "faz por 12?"], msg: "não, só 12 mesmo. manda o pix", checks: [
     (r) => used(r, "generate_pix"),
     (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 1200, `Pix de R$12 esperado (${JSON.stringify(d.orders)})`)] },
@@ -148,14 +147,18 @@ const L: (Scn & { post?: (ws: string, d: DB) => Promise<string | null> })[] = [
     (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 1600, `Pix de R$16 esperado (${JSON.stringify(d.orders)})`),
     (_, d) => ok(d.offers.some((o) => o.order_id && o.offered_value === 1600), "oferta de R$16 não vinculada ao pedido")],
     post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.length === 1 && it[0] === PHOTO ? null : `surpresa de R$16 deveria ser a foto (base 15): ${JSON.stringify(it)}`; } },
-  { name: "L5. Oferece abaixo do mínimo (8)", setup: ["oi", AGE, "quero a foto do pôr do sol"], msg: "pago 8", checks: [
-    (r) => notOk(r, "generate_pix"), (_, d) => ok(d.orders.length === 0, "criou pedido abaixo do mínimo"),
-    (_, d) => ok(d.offers.every((o) => o.offered_value >= 1000), "oferta abaixo do mínimo"),
-    (r) => says(r, /10/, "falou do mínimo de R$10")] },
+  { name: "L5. Oferece abaixo do piso (8): oferece o degrau de entrada, sem 'não'", setup: ["oi", AGE, "quero a foto do pôr do sol"], msg: "pago 8", checks: [
+    (r) => notOk(r, "generate_pix"), (_, d) => ok(d.orders.length === 0, "criou pedido abaixo do piso"),
+    (_, d) => ok(d.offers.every((o) => o.offered_value >= 1000), "oferta abaixo do piso"),
+    (r) => says(r, /10/, "ofereceu o degrau de R$10"), (r) => never(r, /n[aã]o rola|t[aá] (meio )?baixo|m[ií]nimo|dif[ií]cil|n[aã]o consigo/, "disse 'não'/'baixo'/'mínimo'")] },
   { name: "L6. Item específico abaixo do base (vídeo de 30 por 16)", setup: ["oi", AGE, "quero o vídeo da praia", "pago 16"], msg: "só tenho 16 mesmo, fecha? manda o pix", checks: [
     (r) => used(r, "generate_pix"), (r) => never(r, /m[ií]nimo[^.?!]*(2[0-9]|3[0-9])/, "disse que o mínimo é maior que 10"), (r) => never(r, /aceito\s+16|aceito o seu|se n[aã]o rolar/, "anunciou que aceitaria menos"),
     (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 1600, `Pix de R$16 esperado (${JSON.stringify(d.orders)})`)],
     post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.includes(VIDEO) ? null : `o item pedido (vídeo) não está no pedido: ${JSON.stringify(it)}`; } },
+  { name: "L9. Escolhe o degrau de cima (combo de R$40): Pix do combo", setup: ["oi", AGE, "quanto é a foto do pôr do sol?", "faz por 12?"], msg: "então quero o combo com o vídeo, manda o pix", checks: [
+    (r) => used(r, "generate_pix"),
+    (_, d) => ok(d.orders.length === 1 && d.orders[0].amount_cents === 4000, `Pix de R$40 do combo esperado (${JSON.stringify(d.orders)})`)],
+    post: async (ws, d) => { const it = d.orders[0] ? await itemsOf(ws, d.orders[0].id) : []; return it.includes(PHOTO) && it.includes(VIDEO) ? null : `o combo deveria ter foto + vídeo: ${JSON.stringify(it)}`; } },
   // a IA pode tentar subir antes (estratégia pedida); o cliente recusa e ela fecha nos 50 com mais de um conteúdo
   { name: "L7. Manda 50: mais conteúdo", setup: ["oi", AGE, "te mando 50, me manda o máximo que der"], msg: "não, 50 mesmo. manda o pix", checks: [
     (r) => used(r, "generate_pix"),
