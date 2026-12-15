@@ -433,7 +433,7 @@ export const handler = async (req: Request): Promise<Response> => {
     const { data: cv } = await sb.from("conversations").select("handler").eq("workspace_id", ws).eq("lead_id", lead.id).single();
     const iOffer = rs.findIndex((r) => r.trace?.phase === "FECHAR"), iStop = rs.findIndex((r) => r.trace?.outcome === "parou");
     await t("I.1", "Só papo: conduz com respostas curtas, faz UMA oferta direta, se despede com carinho e para de gastar", async () =>
-      [iOffer === 4 && iStop === 5 && /r\$\s?\d|foto|v[ií]deo|conte[uú]do|ver/i.test(txt(rs[iOffer])) && !/nano/.test(rs[iOffer].trace?.model || "") && cv?.handler === "encerrado" && after.replies.length === 0
+      [iOffer === 4 && iStop === 5 && /r\$\s?\d/i.test(txt(rs[iOffer])) && !/nano/.test(rs[iOffer].trace?.model || "") && cv?.handler === "encerrado" && after.replies.length === 0
         && rs.every((r) => !r.replies.some((x) => /S[oó] um instante/.test(x))),
         { nota_fase: rs.map((r) => `${r.trace?.intent_score ?? "-"}${(r.trace?.phase || r.trace?.outcome || "?")[0]}`).join(" "),
           conversa: rs.map((r, i) => `${papo[i]} → ${txt(r)}`), depois_de_encerrar: after.replies, situacao: cv?.handler }]);
@@ -515,7 +515,7 @@ export const handler = async (req: Request): Promise<Response> => {
     const saiu = ((await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", buyer.chat).gt("id", since2)).data || []).map((o) => String(o.payload?.text || ""));
     await sb.from("content_launches").update({ status: "cancelado" }).eq("id", launchId);
     await t("J.3", "Respondeu ao teaser: Gabi guarda; quando lança, avisa quem reservou (uma vez)", async () =>
-      [usedOk(r, "reserve_launch") && (res || []).length === 1 && n3 === 1 && n4 === 0 && saiu.length === 1 && /Saiu/.test(saiu[0]),
+      [usedOk(r, "reserve_launch") && (res || []).length === 1 && n3 === 1 && n4 === 0 && saiu.length === 1 && /saiu/i.test(saiu[0]),
         { resposta: txt(r), reservas: (res || []).length, aviso_de_lancamento: saiu, repetidos: n4 }]);
   }
 

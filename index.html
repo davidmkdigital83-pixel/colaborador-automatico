@@ -387,6 +387,7 @@ const ROUTES=[
  {id:'packs',t:'Packs',i:'gift'},
  {id:'conteudos',t:'Conteúdos (+18/IA)',i:'image'},
  {id:'vendas',t:'Vendas (IA)',i:'chart'},
+ {id:'lancamentos',t:'Lançamentos (teaser)',i:'zap'},
  {id:'entregas',t:'Entregas e pagamentos',i:'send'},
  {id:'chatters',t:'Meus chatters',i:'chat'},
  {g:'Operação'},
@@ -1163,6 +1164,37 @@ PAGES.vendas=()=>{if(!UI.sales){loadSales();return '<p class="muted">Carregando�
   <div class="card pad0"><table>${t==='o'?`<thead><tr><th>Quando</th><th>Itens</th><th>Preço</th><th>Oferecido</th><th>Cliente propôs</th><th>Status</th><th>Vence</th></tr></thead><tbody>${o.map(x=>`<tr><td>${when(x.created_at)}</td><td>${esc((x.items||[]).map(i=>i.name).join(' + '))}</td><td>${brl(x.original_value)}</td><td><b>${brl(x.offered_value)}</b></td><td>${x.customer_value?brl(x.customer_value):'—'}</td><td><span class="badge ${x.offer_status==='CONVERTED'?'green':['REJECTED','CANCELLED','EXPIRED'].includes(x.offer_status)?'red':x.offer_status==='ACCEPTED'?'gold':''}">${OFFER_L[x.offer_status]||x.offer_status}</span></td><td class="small">${when(x.expiration_date)}</td></tr>`).join('')||'<tr><td colspan="7" class="muted" style="padding:20px">Nenhuma oferta ainda.</td></tr>'}</tbody>`
    :`<thead><tr><th>Quando</th><th>Situação</th><th>Cliente</th><th>Sistema</th><th>Decisão</th></tr></thead><tbody>${e.map(x=>`<tr><td>${when(x.created_at)}</td><td>${esc(x.situation.replace(/_/g,' ').toLowerCase())}</td><td>${x.customer_value?brl(x.customer_value):'—'}</td><td>${x.system_value?brl(x.system_value):'—'}</td><td class="small">${esc(x.decision||'')}${x.detail?.motivo?` · ${esc(String(x.detail.motivo).replace(/_/g,' '))}`:''}</td></tr>`).join('')||'<tr><td colspan="5" class="muted" style="padding:20px">Nada registrado ainda.</td></tr>'}</tbody>`}</table></div>
   <p class="hint" style="margin-top:10px">Oferta aceita não é pagamento: a oferta só vira "paga" quando o Mercado Pago confirma. Os mínimos nunca aparecem para o cliente.</p>`};
+PAGES.lancamentos=()=>{if(!UI.launch){loadLaunches();return '<p class="muted">Carregando…</p>'}
+  const L=UI.launch,stL={agendado:['agendado','gold'],lancado:['lançado','green'],cancelado:['cancelado','']};
+  const nRes=id=>L.r.filter(x=>x.launch_id===id).length,nTz=id=>L.n.filter(x=>x.launch_id===id&&x.kind==='teaser').length;
+  return banners()+`<div class="between" style="margin-bottom:16px"><div><h1>Lançamentos</h1><p class="muted">Conte a próxima cena como uma historinha. A Gabi usa o teaser quando perguntam por novidades e avisa sozinha quem já comprou (até 3 dias antes, no máximo 1 aviso por semana por pessoa). Quando você marcar como lançado, ela avisa quem pediu para guardar.</p></div><button class="btn gold" onclick="editLaunch()">${ic('plus')}Novo lançamento</button></div>
+  <div class="card" style="margin-bottom:12px"><p class="small muted">Regras do teaser: sugestivo, nunca explícito. Não é aceito nenhum parentesco (pai, mãe, irmão, tio, primo…) nem termo que remeta a menor de idade — o sistema recusa.</p></div>
+  ${L.l.length?`<div class="card pad0"><table><thead><tr><th>Lançamento</th><th>Sai em</th><th>Status</th><th>Avisados</th><th>Reservas</th><th></th></tr></thead><tbody>${L.l.map(x=>`<tr>
+   <td><b>${esc(x.title)}</b><div class="small muted">${esc(x.teaser).slice(0,140)}</div></td><td class="small">${fmtDT(x.release_at)}</td>
+   <td><span class="badge ${(stL[x.status]||[])[1]||''}">${(stL[x.status]||[x.status])[0]}</span></td><td>${nTz(x.id)}</td><td>${nRes(x.id)}</td>
+   <td class="row" style="justify-content:flex-end">${x.status==='agendado'?`<button class="btn sm" onclick="editLaunch('${x.id}')">Editar</button><button class="btn sm gold" onclick="releaseLaunch('${x.id}')">Marcar como lançado</button><button class="btn sm" onclick="cancelLaunch('${x.id}')">Cancelar</button>`:''}</td></tr>`).join('')}</tbody></table></div>`:empty('zap','Nenhum lançamento','Cadastre a próxima cena para a Gabi criar expectativa em quem já comprou.')}`};
+async function loadLaunches(){try{const sb=CLOUD.sb;const [l,r,n]=await Promise.all([sb.from('content_launches').select('*').not('title','like','[TESTE%').order('release_at',{ascending:false}).limit(50),
+  sb.from('launch_reservations').select('launch_id,lead_id'),sb.from('launch_notices').select('launch_id,kind')]);
+  UI.launch={l:l.data||[],r:r.data||[],n:n.data||[]};if(!UI.contents)loadContents()}catch(e){UI.launch={l:[],r:[],n:[]};toast(e.message)}render()}
+const launchErr=m=>/teaser_proibido/.test(m)?(/menor/.test(m)?'O texto tem um termo que remete a menor de idade. Reescreva sem ele.':'O texto cita parentesco (pai, mãe, irmão, tio, primo…). Isso não é permitido.'):m;
+function editLaunch(id){const x=id?UI.launch.l.find(y=>y.id===id):{};const d=x.release_at?new Date(x.release_at):new Date(Date.now()+3*864e5);const local=new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,16);
+  modal(id?'Editar lançamento':'Novo lançamento',`<div class="field"><label class="f">Título</label><input class="inp" id="lnTitle" maxlength="80" value="${esc(x.title||'')}" placeholder="Ex.: Ensaio na praia ao pôr do sol"></div>
+   <div class="field"><label class="f">Teaser — a historinha da próxima cena (sugestiva, nunca explícita)</label><textarea class="inp" id="lnTeaser" maxlength="500" style="min-height:90px" placeholder="Ex.: Semana que vem vou gravar na praia, bem no pôr do sol, com duas amigas. Tem uma surpresinha no final que ainda não posso contar 🤭">${esc(x.teaser||'')}</textarea></div>
+   <div class="grid g2" style="gap:10px"><div class="field"><label class="f">Sai em</label><input class="inp" id="lnWhen" type="datetime-local" value="${local}"></div>
+   <div class="field"><label class="f">Agente</label><select class="inp" id="lnAgent"><option value="">Todos os agentes</option>${S.agents.map(a=>`<option value="${a.id}" ${x.agent_id===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></div></div>
+   <p class="small" id="lnErr" style="color:var(--red)"></p>`,`<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn gold" id="lnSave" onclick="saveLaunch('${id||''}')">Salvar</button>`)}
+async function saveLaunch(id){const title=$('#lnTitle').value.trim(),teaser=$('#lnTeaser').value.trim(),when=$('#lnWhen').value,agent=$('#lnAgent').value||null;
+  if(title.length<3||teaser.length<10||!when){$('#lnErr').textContent='Preencha título, teaser e data.';return}
+  const row={workspace_id:CLOUD.ws,title,teaser,release_at:new Date(when).toISOString(),agent_id:agent};
+  const r=id?await CLOUD.sb.from('content_launches').update(row).eq('id',id):await CLOUD.sb.from('content_launches').insert(row);
+  if(r.error){$('#lnErr').textContent=launchErr(r.error.message);return}closeModal();toast('Lançamento salvo');UI.launch=null;render()}
+function releaseLaunch(id){const x=UI.launch.l.find(y=>y.id===id);const files=(UI.contents||[]).filter(c=>!c.is_preview&&c.status==='ativo');
+  modal('Marcar como lançado',`<p class="muted small">Escolha os conteúdos deste lançamento (precisam estar cadastrados e ativos em Conteúdos). Quem reservou recebe o aviso de que saiu.</p>${files.length?files.map(c=>`<label class="row" style="margin:4px 0"><input type="checkbox" class="lnItem" value="c:${c.id}"> <span>${KIND_L[c.kind]} · ${esc(c.name)}</span></label>`).join(''):'<p class="muted">Nenhum conteúdo ativo. Cadastre em Conteúdos primeiro.</p>'}<p class="small" id="lnErr" style="color:var(--red)"></p>`,
+  `<button class="btn" onclick="closeModal()">Voltar</button><button class="btn gold" onclick="doRelease('${id}')">Lançar e avisar quem reservou</button>`)}
+async function doRelease(id){const ids=[...document.querySelectorAll('.lnItem:checked')].map(i=>i.value);if(!ids.length){$('#lnErr').textContent='Escolha ao menos um conteúdo.';return}
+  const r=await CLOUD.sb.from('content_launches').update({status:'lancado',released_at:new Date().toISOString(),content_ids:ids}).eq('id',id);if(r.error){$('#lnErr').textContent=launchErr(r.error.message);return}
+  closeModal();toast('Lançado! Quem reservou será avisado em até 1 minuto.');UI.launch=null;render()}
+async function cancelLaunch(id){if(!confirm('Cancelar este lançamento? Ninguém mais será avisado.'))return;const r=await CLOUD.sb.from('content_launches').update({status:'cancelado'}).eq('id',id);if(r.error)toast(r.error.message);UI.launch=null;render()}
 PAGES.entregas=()=>{if(!UI.deliv){loadDeliv();return '<p class="muted">Carregando…</p>'}
   const t=UI.dvT||'d',{d,p,l,a=[]}=UI.deliv,PUR={preview:'prévia',delivery:'entrega',admin:'painel',check:'verificação'},when=x=>new Date(x).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   const DST={QUEUED:['na fila',''],PROCESSING:['processando','gold'],RETRYING:['nova tentativa agendada','gold'],ACCEPTED:['na fila do WhatsApp','gold'],UNKNOWN:['verificando envio','gold'],SENT:['enviado','green'],DELIVERED:['entregue no aparelho','green'],READ:['visualizado','green'],FAILED:['falhou','red']};

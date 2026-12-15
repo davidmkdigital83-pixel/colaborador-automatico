@@ -1037,7 +1037,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   }
   if (!replies.length) replies = ["Só um instante que já te respondo 🙏"];
   // fase FECHAR: a oferta direta é garantida pelo servidor (se o modelo não ofereceu nada, acrescenta o degrau de entrada)
-  if (t.eng?.phase === "FECHAR" && final && !/r\$\s?\d|\bfoto|\bv[ií]deo|\bpack|\bconte[uú]do/i.test(replies.join(" "))) {
+  if (t.eng?.phase === "FECHAR" && final && !/r\$\s?\d/i.test(replies.join(" "))) { // oferta = com valor; "tô preparando conteúdo" não é oferta
     const owned = dry ? new Set<string>() : await ownedIds(lead.workspace_id, lead.id);
     const pool = (t.catalog || []).filter((c: any) => String(c.id).startsWith("c:") && !owned.has(c.id));
     const r0 = rulesOf(ai);
