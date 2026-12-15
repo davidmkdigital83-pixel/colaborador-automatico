@@ -29,7 +29,7 @@ type Item = { id: string; kind: string; name: string; description?: string | nul
 type ToolLog = { tool: string; ok: boolean; ms: number; error?: string };
 export type Turn = {
   bot: Bot; lead: Lead; agent: any; products: any[]; ai: any; s: any; sec: any; dry: boolean;
-  queue: Out[]; tools: ToolLog[]; eng?: any; results?: { tool: string; res: any }[]; blocked?: Blocked[]; trace?: string; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string; raisedThisTurn?: boolean;
+  queue: Out[]; tools: ToolLog[]; eng?: any; noNudge?: boolean; results?: { tool: string; res: any }[]; blocked?: Blocked[]; trace?: string; stop?: "minor"; catalog?: Item[]; shown?: Item[]; budget?: number; userText?: string; raisedThisTurn?: boolean;
 };
 
 /** Só para as rotas de teste: força opções do agente para um contato de teste (ex.: modo de preço). */
@@ -733,6 +733,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
     case "get_upcoming_launches": {
       const g = needAge(t); if (g) return g;
       const list = await upcomingLaunches(ws, t.bot.agent_id || null, t.dry ? undefined : t.lead.id);
+      t.s.lastLaunchIds = list.map((x) => x.launch_id);
       return { ok: true, launches: list, hint: list.length ? "conte o teaser como uma historinha curta, gere curiosidade e diga quando sai; ofereça guardar (reserve_launch). Use só o que está no teaser: não invente cenas, nomes ou detalhes, nunca seja explícita." : "não há lançamento agendado: não prometa nada" };
     }
     case "reserve_launch": {
@@ -973,6 +974,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
       if (nudge && !dry) s.eng = { ...s.eng, nudgedAt: s.turns || 0 };
     }
     (ctx as any).engagement = { interest_score: t.eng.eng.score, phase: t.eng.phase, instruction };
+    t.noNudge = t.eng.phase === "CONDUZIR" && !/NÃO convide/.test(instruction) ? false : t.eng.phase === "CONDUZIR";
   }
   const cheapTurn = !!t.eng?.cheap && !dry && t.eng.phase === "CONDUZIR"; // a oferta final (FECHAR) usa sempre o modelo principal
   // troca de modelo só se o agente tiver um modelo econômico configurado (o nano falhou nos testes); sem isso, economiza só no tamanho da resposta
@@ -998,7 +1000,17 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
       continue;
     }
     try { final = JSON.parse(r.msg.content || "{}"); } catch { final = null; }
+    // o cliente JÁ pediu o Pix e a IA respondeu perguntando se pode gerar: corrige uma vez (gera agora)
+    const askedPix = /\b(manda|mande|gera|gere|pode gerar|pode mandar|envia|me passa)\s+(o\s+|um\s+)?pix\b|\bquero pagar\b/i.test(text);
+    const replyTxt = JSON.stringify(final?.replies || final?.reply || "");
+    if (final && askedPix && round < 4 && !t.tools.some((x) => ["generate_pix", "resend_pix", "renew_pix"].includes(x.tool))
+      && /quer que eu (j[aá] )?(gere|mande|envie|fa[cç]a)|posso (gerar|mandar)|gero o pix\?|quer o pix\?/i.test(replyTxt) && !t.s.pixCorrected) {
+      t.s.pixCorrected = true;
+      messages.push({ role: "assistant", content: r.msg.content || "" }, { role: "system", content: "A pessoa JÁ pediu o Pix nesta mensagem. Não pergunte de novo: gere agora com generate_pix (itens e valor já combinados) e responda confirmando." });
+      final = null; continue;
+    }
   }
+  delete t.s.pixCorrected;
 
   // menor de idade: mensagem fixa, conversa encerrada
   if (t.stop === "minor") {
@@ -1024,6 +1036,12 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   // validação central: a resposta não pode afirmar o que nenhuma ferramenta confirmou, nem citar valor não autorizado
   const did = (n: string) => t.tools.some((x) => x.tool === n && x.ok);
   const facts = factsOf(t.results || []);
+  if (/\b(j[aá] )?(guardei|reservei)\b|\bt[aá] (guardad|reservad)/i.test(replies.join(" ")) && !t.tools.some((x) => x.tool === "reserve_launch" && x.ok) && !dry) {
+    const cands = t.s.lastLaunchIds?.length === 1 ? t.s.lastLaunchIds : t.s.launchNotice?.kind === "teaser" ? [t.s.launchNotice.launch_id] : [];
+    const rr = cands.length === 1 ? await reserveLaunch(lead.workspace_id, lead.id, cands[0]) : { ok: false };
+    if (rr.ok) (t.blocked ||= []).push({ stage: "reply", rule: "reserva_feita_pelo_servidor" });
+    else { (t.blocked ||= []).push({ stage: "reply", rule: "afirmou_reserva_sem_reservar", detail: replies }); replies = replies.map((x) => x.replace(/[^.!?]*\b(guardei|reservei|t[aá] (guardad|reservad))[^.!?]*[.!?]?/gi, "").trim()).filter(Boolean); if (!replies.length) replies = ["Quer que eu guarde esse pra você? 😊"]; }
+  }
   // fatos que o SERVIDOR pôs no contexto (banco), nunca o texto do modelo: último pedido pago e entregue, sem outro pedido pendente
   const lp = (ctx as any).last_paid_order, pend = (ctx as any).pending_order;
   if (lp && !pend) { facts.approved = true; if (["SENT", "DELIVERED"].includes(lp.delivery_state)) facts.sent = true; }
@@ -1036,6 +1054,12 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     replies = chk.replies;
   }
   if (!replies.length) replies = ["Só um instante que já te respondo 🙏"];
+  // fase CONDUZIR sem convite nesta mensagem: tira a frase-convite que o modelo colocou mesmo assim (se sobrar resposta)
+  if (t.noNudge && final) {
+    const NUDGE = /\b(quer (ver|dar uma (olhada|olhadinha|espiada))|bora ver|o que (vc|voc[eê]) (t[aá]|est[aá]) (querendo|afim|a fim)|quer que eu (te )?mostre|tem vontade de ver|o que (quer|tem vontade de) ver)\b/i;
+    const cleaned = replies.map((x) => x.split(/(?<=[.!?])\s+/).filter((sent) => !NUDGE.test(sent)).join(" ").trim()).filter(Boolean);
+    if (cleaned.length && cleaned.join(" ") !== replies.join(" ")) { replies = cleaned; (t.blocked ||= []).push({ stage: "reply", rule: "convite_espacado" }); }
+  }
   // fase FECHAR: a oferta direta é garantida pelo servidor (se o modelo não ofereceu nada, acrescenta o degrau de entrada)
   if (t.eng?.phase === "FECHAR" && final && !/r\$\s?\d/i.test(replies.join(" "))) { // oferta = com valor; "tô preparando conteúdo" não é oferta
     const owned = dry ? new Set<string>() : await ownedIds(lead.workspace_id, lead.id);
