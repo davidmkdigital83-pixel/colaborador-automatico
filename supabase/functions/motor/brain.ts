@@ -1009,8 +1009,16 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
       messages.push({ role: "assistant", content: r.msg.content || "" }, { role: "system", content: "A pessoa JÁ pediu o Pix nesta mensagem. Não pergunte de novo: gere agora com generate_pix (itens e valor já combinados) e responda confirmando." });
       final = null; continue;
     }
+    // pediu atendimento humano e a IA só perguntou se pode chamar: corrige uma vez (chama agora)
+    const askedHuman = /\bfalar com (uma |um |alguma |algu[eé]m)?(pessoa|humano|atendente|algu[eé]m)|\batendimento humano\b|\bpessoa de verdade\b|\bquero um (humano|atendente)\b/i.test(text);
+    if (final && askedHuman && round < 4 && !t.tools.some((x) => x.tool === "request_human_support") && !t.s.humanCorrected
+      && /quer que eu (chame|fa[cç]a|te passe|passe)|posso chamar|se quiser,? (posso|eu) cham/i.test(replyTxt)) {
+      t.s.humanCorrected = true;
+      messages.push({ role: "assistant", content: r.msg.content || "" }, { role: "system", content: "A pessoa JÁ pediu atendimento humano. Não pergunte de novo: chame request_human_support agora e avise que alguém da equipe vai responder." });
+      final = null; continue;
+    }
   }
-  delete t.s.pixCorrected;
+  delete t.s.pixCorrected; delete t.s.humanCorrected;
 
   // menor de idade: mensagem fixa, conversa encerrada
   if (t.stop === "minor") {
