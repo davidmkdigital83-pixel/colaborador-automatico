@@ -57,8 +57,11 @@
   let queue = Promise.resolve();
   function enqueue(items) { queue = queue.then(() => sendItems(items)).catch((e) => out('log', 'fila: ' + e.message)); }
 
-  async function typing(chat, text, presence) {
-    const ms = Math.min(6000, 900 + String(text || '').length * 35);
+  // "digitando…" com ritmo de gente, descontando o tempo que a pessoa já esperou (juntar mensagens + IA)
+  function typingMs(text, waited) { return Math.max(400, Math.min(3500, 600 + String(text || '').length * 22) - (Number(waited) || 0)); }
+  window.__colabTypingMs = typingMs;
+  async function typing(chat, text, presence, waited) {
+    const ms = typingMs(text, waited);
     if (presence !== 'nenhum') {
       try { presence === 'gravando' ? await WPP.chat.markIsRecording(chat, ms) : await WPP.chat.markIsComposing(chat, ms); } catch (e) {}
     }
@@ -90,7 +93,7 @@
           p.text = String(p.text || '{link}').replace('{link}', 'https://chat.whatsapp.com/' + code);
         }
         try { await WPP.chat.markIsRead(chat); } catch (e) {}
-        if (p.text && !p.photoBase64) { await typing(chat, p.text, p.presence); }
+        if (p.text && !p.photoBase64) { await typing(chat, p.text, p.presence, p.waited); }
         if (p.photoBase64) {
           mark(chat, p.caption || '');
           await WPP.chat.sendFileMessage(chat, 'data:image/png;base64,' + p.photoBase64, { type: 'image', caption: p.caption || undefined, createChat: true });
@@ -113,7 +116,7 @@
         }
         results.push({ id: it.id, ok: true, msgId: sentId });
       } catch (e) { results.push({ id: it.id, ok: false, error: String(e?.message || e) }); }
-      await sleep(700 + Math.random() * 900);
+      await sleep(400 + Math.random() * 500);
     }
     out('acks', results);
   }

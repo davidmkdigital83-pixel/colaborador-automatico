@@ -30,7 +30,7 @@ function boot() {
   vm.runInContext(readFileSync(new URL("../extensao/page.js", import.meta.url), "utf8"), ctx);
   const toPage = (type, data) => listeners.forEach((fn) => fn({ source: window, data: { __colab_auto: 1, dir: "toPage", type, data } }));
   const flush = () => new Promise((r) => setTimeout(r, 20));
-  return { posted, sent, handlers, toPage, flush, chatMsgs };
+  return { posted, sent, handlers, toPage, flush, chatMsgs, typingMs: (t, w) => window.__colabTypingMs(t, w) };
 }
 const wait = async (b, pred, n = 200) => { for (let i = 0; i < n; i++) { if (pred()) return; await b.flush(); } throw new Error("tempo esgotado"); };
 
@@ -66,4 +66,15 @@ test("repassa 'entregue' e 'lido' só das mensagens de entrega", async () => {
   b.handlers["chat.msg_ack_change"]({ ack: 3, ids: [{ _serialized: mine }] });
   const macks = JSON.parse(JSON.stringify(b.posted.filter((p) => p.type === "mack").map((p) => p.data)));
   assert.deepEqual(macks, [{ ids: [mine], ack: 2 }, { ids: [mine], ack: 3 }]);
+});
+
+test("digitando: ritmo de gente, com teto, descontando a espera do cliente", async () => {
+  const b = boot();
+  await wait(b, () => b.posted.some((p) => p.type === "ready"));
+  const ms = b.typingMs;
+  assert.equal(ms("oi", 0), 644);                       // curtinha
+  assert.equal(ms("x".repeat(100), 0), 2800);           // 100 caracteres
+  assert.equal(ms("x".repeat(500), 0), 3500);           // teto
+  assert.equal(ms("x".repeat(100), 2000), 800);         // já esperou 2 s: digita só o que falta
+  assert.equal(ms("x".repeat(100), 9000), 400);         // esperou muito: mínimo para parecer natural
 });

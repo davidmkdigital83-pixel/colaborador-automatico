@@ -27,7 +27,7 @@ const PERIOD_DAYS: Record<string, number> = { week: 7, month: 30, quarter: 90, y
 
 // ---------------------------------------------------------------- tipos
 export type Btn = { label: string; data?: string; url?: string };
-export type Out = { presence?: string; text?: string; buttons?: Btn[]; media?: { url: string; type: string }[]; photoBase64?: string; caption?: string };
+export type Out = { presence?: string; waited?: number; text?: string; buttons?: Btn[]; media?: { url: string; type: string }[]; photoBase64?: string; caption?: string };
 export type Bot = { id: string; workspace_id: string; agent_id: string; platform: "telegram" | "whatsapp"; username?: string; instance?: string; token?: string; webhook_secret?: string };
 export type Lead = { id: string; workspace_id: string; agent_id: string; name: string; chat_id: string; bot_id: string; platform: string; source?: string; link_id?: string };
 
@@ -139,7 +139,7 @@ async function waText(out: Out, lead?: Lead) {
 async function extSend(bot: Bot, chat: string, out: Out, lead?: Lead) {
   const text = await waText(out, lead);
   await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: chat,
-    payload: { text, media: out.media || [], photoBase64: out.photoBase64 || null, caption: out.caption ? toWhatsApp(out.caption) : null, presence: (out as any).presence || "digitando" } });
+    payload: { text, media: out.media || [], photoBase64: out.photoBase64 || null, caption: out.caption ? toWhatsApp(out.caption) : null, presence: (out as any).presence || "digitando", waited: out.waited || undefined } });
 }
 async function waSend(bot: Bot, chat: string, out: Out, lead?: Lead) {
   if (bot.instance === "ext") return extSend(bot, chat, out, lead);
@@ -174,7 +174,8 @@ export async function send(bot: Bot, lead: Lead, out: Out, author: "bot" | "huma
     if (bot.platform === "telegram") {
       if (presence !== "nenhum") { // mostra "digitando…" ou "gravando áudio…" pelo tempo de uma pessoa
         await tg(bot, "sendChatAction", { chat_id: lead.chat_id, action: presence === "gravando" ? "record_voice" : "typing" });
-        await new Promise((r) => setTimeout(r, Math.min(4500, 700 + String(out.text || out.caption || "").length * 28)));
+        // o tempo que a pessoa já esperou (juntando mensagens + IA) é descontado do "digitando"
+        await new Promise((r) => setTimeout(r, Math.max(300, Math.min(3500, 600 + String(out.text || out.caption || "").length * 22) - (out.waited || 0))));
       }
       await tgSend(bot, lead.chat_id, out);
     } else await waSend(bot, lead.chat_id, { ...out, presence } as Out, lead);
@@ -502,8 +503,13 @@ export async function inbound(bot: Bot, lead: Lead, text: string, extId?: string
   if (logged === "dup") return; // mesma mensagem entregue duas vezes pelo canal: ignora
   if ((lead as any).blocked) return; // contato bloqueado: registra e não responde
   await sb.from("lead_inbox").insert({ workspace_id: lead.workspace_id, lead_id: lead.id, text });
-  return drainInbox(bot, lead, 2500);
+  // mensagem que parece completa (pergunta, frase com várias palavras) espera menos; "oi" solto espera a pessoa terminar
+  const t = text.trim();
+  const complete = /[?!.]$/.test(t) || t.split(/\s+/).length >= 4;
+  return drainInbox(bot, lead, complete ? 1200 : 2500);
 }
+/** Quando chegou a primeira mensagem do lote que está sendo respondido (para descontar a espera do "digitando"). */
+export const batchStart = new Map<string, number>();
 /** Processa as mensagens pendentes do contato (uma resposta para o lote). Usado na chegada e na retomada do tick (Fase 8). */
 export async function drainInbox(bot: Bot, lead: Lead, waitMs = 2500) {
   const pending = async () => (await sb.from("lead_inbox").select("id", { count: "exact", head: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false)).count || 0;
@@ -514,9 +520,10 @@ export async function drainInbox(bot: Bot, lead: Lead, waitMs = 2500) {
     try {
       if (waitMs) await sleep(waitMs); // espera a pessoa terminar de digitar
       // reserva atômica do lote: só quem marcar "done" processa (duas execuções nunca respondem o mesmo lote)
-      const { data: msgs } = await sb.from("lead_inbox").update({ done: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false).select("id,text");
+      const { data: msgs } = await sb.from("lead_inbox").update({ done: true }).eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("done", false).select("id,text,created_at");
       if (!msgs?.length) return;
       msgs.sort((a, b) => a.id - b.id);
+      batchStart.set(lead.id, Date.parse(msgs[0].created_at));
       await onText(bot, lead, msgs.map((m) => m.text).join("\n"), true);
     } catch (e) { console.error("inbound", e); }
     finally { await sb.from("lead_locks").delete().eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id); }

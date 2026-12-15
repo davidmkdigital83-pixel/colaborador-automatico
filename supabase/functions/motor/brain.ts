@@ -8,7 +8,7 @@ import { buildLadder, nextStep, describe, Tier } from "./ladder.ts";
 import { updateEngagement, PHASE_HINT, Phase } from "./engagement.ts";
 import { upcomingLaunches, reserveLaunch } from "./launches.ts";
 import { writeTrace, newTrace, TraceData } from "./trace.ts";
-import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
+import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, batchStart, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
 import { agentLog, getMemory, saveMemory } from "./content.ts";
 import { dispatchOrder, resolveFiles, retryDelivery, summary as deliverySummary } from "./delivery.ts";
 import { listContents, priceOf, selectContent, getContent, publicView, getPackDetails, getContentPreview, previewFor, isAvailable, packFiles, stripId, Kind } from "./catalog.ts";
@@ -1102,7 +1102,9 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   if (!fake && t.shown?.length) await recordPresented(t, replies.join(" "));
 
   // envio: resposta primeiro, depois o que as ferramentas geraram (prévia, QR Code, copia e cola)
-  for (const r of replies) await send(bot, lead, { text: r });
+  const bs = batchStart.get(lead.id); batchStart.delete(lead.id);
+  const waited = bs ? Math.max(0, Date.now() - bs) : 0;
+  for (const [i, r] of replies.entries()) await send(bot, lead, { text: r, waited: i === 0 ? waited : 0 });
   for (const q of t.queue) await send(bot, lead, q);
 
   // registro + memória
