@@ -949,7 +949,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   const channel = bot.platform === "telegram" ? "Telegram" : "WhatsApp";
   const ctx = await getContext(t);
   if (t.eng) (ctx as any).engagement = { interest_score: t.eng.eng.score, phase: t.eng.phase, instruction: PHASE_HINT[t.eng.phase as Phase] };
-  const cheapTurn = !!t.eng?.cheap && !dry && t.eng.phase !== "VENDER";
+  const cheapTurn = !!t.eng?.cheap && !dry && t.eng.phase === "CONDUZIR"; // a oferta final (FECHAR) usa sempre o modelo principal
   const turnModel = cheapTurn ? String(ai.cheapModel || "gpt-4.1-nano") : sec.openai_model;
   s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-16);
   const messages: any[] = [
