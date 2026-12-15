@@ -20,13 +20,23 @@ window.addEventListener('message', async (ev) => {
   if (d.type === 'acks') bg({ op: 'ack', results: d.data });
   if (d.type === 'mack') bg({ op: 'mack', ...d.data });
   if (d.type === 'log') console.log('[Colaborador Automático]', d.data);
+  if (d.type === 'sleep') { const id = d.data?.id; const ms = Math.min(Number(d.data?.ms) || 0, 30000);
+    if (!alive) { setTimeout(() => toPage('woke', { id }), ms); }
+    else try { chrome.runtime.sendMessage({ op: 'sleep', ms }, () => { void chrome.runtime.lastError; toPage('woke', { id }); }); } catch (e) { setTimeout(() => toPage('woke', { id }), ms); } }
 });
 
-// Busca respostas prontas (de conversas em paralelo), lembretes, recuperação de Pix, postagens e mailings
-let polling = false;
-setInterval(async () => {
-  if (!ready || polling || !alive) return;
-  polling = true; try { deliver(await bg({ op: 'poll' })); } finally { polling = false; }
-}, 4000);
+// Busca respostas prontas (de conversas em paralelo), lembretes, recuperação de Pix, postagens e mailings.
+// Espera longa em cadeia: cada resposta do motor dispara a próxima pergunta na hora. Não usa timer, porque o
+// Chrome atrasa timers de abas em segundo plano (até 1 vez por minuto) e as mensagens ficavam paradas.
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+(async function pollLoop() {
+  for (;;) {
+    if (!alive) return;
+    if (!ready) { await pause(1000); continue; }
+    const r = await bg({ op: 'poll', wait: 1 });
+    deliver(r);
+    if (r?.error || r?.paused) await pause(3000);
+  }
+})();
 setInterval(() => { if (ready && alive) toPage('hello'); }, 10 * 60 * 1000);
 try { chrome.runtime.onMessage.addListener((m) => { if (m?.op === 'rehello' && ready) toPage('hello'); }); } catch (e) {}

@@ -35,7 +35,7 @@ ${id.bio ? `Fatos sobre você (os únicos que existem): ${id.bio}` : "Você não
 /** RESPONSE ENGINE — regras de estilo da resposta. */
 export function responseRules(id: Identity, channel: string, firstName: string) {
   return `# COMO RESPONDER
-- Português do Brasil, natural, como alguém digitando no ${channel}. Tom: ${id.tone}.${id.style ? `\n- Jeito de escrever: ${id.style}. Use as expressões com moderação e varie; nunca vire caricatura.` : ""}${id.persona ? `\n- Personalidade: ${id.persona}` : ""}
+- Português do Brasil, natural, como alguém digitando no ${channel}. Tom: ${id.tone}.${id.style ? `\n- Jeito de escrever: ${id.style}. Use esse jeito em boa parte das mensagens, de forma natural e variada (é como você fala de verdade); nunca vire caricatura.` : ""}${id.persona ? `\n- Personalidade: ${id.persona}` : ""}
 - Mensagens curtas: 1 ou 2 por resposta, cada uma com 1 ou 2 frases.
 - Reaja ao que a pessoa disse antes de perguntar. No máximo UMA pergunta por resposta.
 - Use o primeiro nome${firstName ? ` (${firstName})` : ""} só de vez em quando. Cumprimente apenas no início da conversa.

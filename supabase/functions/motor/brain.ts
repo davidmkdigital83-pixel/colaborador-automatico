@@ -81,6 +81,7 @@ export async function getContext(t: Turn) {
     catalogOf(t),
     t.dry ? Promise.resolve(null) : commercialMemory(ws, t.lead.id),
   ]);
+  const owned = t.dry ? null : await ownedIds(ws, t.lead.id);
   const mem = memMeta.values;
   const { summary, ...longTerm } = { summary: mem.last_interaction_summary, ...mem };
   delete (longTerm as any).last_interaction_summary;
@@ -110,8 +111,10 @@ export async function getContext(t: Turn) {
     greeting_hint: mem.nome && (t.s.hist || []).length <= 1
       ? `conversa recomeçando com cliente conhecido: cumprimente pelo nome (${mem.nome})` : undefined,
     returning_after_hours: t.s.lastTurnAt ? Math.round((Date.now() - t.s.lastTurnAt) / 3_600_000) || undefined : undefined,
+    minutes_since_last_turn: t.s.lastTurnAt ? Math.round((Date.now() - t.s.lastTurnAt) / 60_000) : undefined,
     catalog_summary: { photos: cat.filter((c) => c.kind === "PHOTO").length, videos: cat.filter((c) => c.kind === "VIDEO").length,
-      packs: cat.filter((c) => c.kind === "PACK").length, other: cat.filter((c) => !["PHOTO", "VIDEO", "PACK"].includes(c.kind)).length },
+      packs: cat.filter((c) => c.kind === "PACK").length, other: cat.filter((c) => !["PHOTO", "VIDEO", "PACK"].includes(c.kind)).length,
+      new_for_this_customer: owned ? cat.filter((c) => String(c.id).startsWith("c:") && !owned.has(c.id)).length : undefined },
   };
 }
 
@@ -366,6 +369,12 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const cat = await catalogOf(t);
       t.shown = [...(t.shown || []), ...sel.options.map((o) => cat.find((c) => c.id === o.content_id)).filter(Boolean) as Item[]];
       // orçamento declarado e nada cabe pelo preço: oferece UMA opção vendável dentro do valor (respeitando o mínimo)
+      if (!sel.options.length && !sel.alternatives.length && type !== "PLAN") {
+        const own = await ownedIds(ws, t.lead.id);
+        const left = (await catalogOf(t)).filter((c) => String(c.id).startsWith("c:") && !own.has(c.id) && (type === "ANY" || c.kind === type));
+        if (!left.length) return { ok: true, options: [], customer_already_has_everything: true,
+          hint: "não existe mais nada desse tipo que a pessoa ainda não tenha. Diga isso com leveza e verdade (ex.: \"por enquanto vc já tem tudo que eu postei 😅\"). NÃO ofereça \"outras fotos\" nem fale de orçamento. Se houver lançamento (get_upcoming_launches), conte a novidade." };
+      }
       const inBudget = budget && sel.budget_insufficient ? await budgetAlternatives(t, budget) : [];
       if (inBudget.length) return { ok: true, customer_budget: brl(budget), nothing_at_list_price: true, option_for_budget: inBudget[0],
         hint: `a pessoa tem ${brl(budget)}: apresente esta opção por ${inBudget[0].price_for_budget} e espere a decisão (não pergunte se quer ver algo mais barato)` };
@@ -813,6 +822,7 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 - Gostos e opiniões pessoais que não estão na sua identidade (time, música, comida…): não invente; responda de leve sem se comprometer e devolva a pergunta.
 - Não presuma o gênero da pessoa (evite "tranquila/tranquilo", "querida/querido") até ela deixar claro.
 - Quando a pessoa disser o nome, chame save_customer_memory com {"nome": ...} no mesmo turno. Se o contexto trouxer o nome, use-o ao cumprimentar quem voltou.
+${!ai.adult ? `- Este perfil não vende conteúdo adulto: se pedirem algo "mais quente", nude ou ousado, diga com leveza e sem julgar que esse tipo de conteúdo você não faz por aqui, e siga a conversa.` : ""}
 ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precisa estar confirmada (register_age). Menor de idade: encerre com educação. Conversa charmosa e sugestiva, sem descrições sexuais explícitas; sem encontros, chamadas, conteúdo ao vivo ou promessa de relacionamento.` : ""}
 - Reclamação, reembolso, pedido de humano ou algo que você não resolve: request_human_support.
 
@@ -829,6 +839,9 @@ ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precis
 - Depois de compra confirmada e conversa amistosa, pode usar get_upsell e sugerir UMA opção, de leve, uma vez.
 - Pediu para não receber mensagens → set_contact_preference stop_messages=true.
 - Quem volta depois de um tempo (returning_after_hours): retome com naturalidade a oferta em aberto, se houver, sem cobrar.
+- Se minutes_since_last_turn for maior que 20, é uma retomada: cumprimente de volta com naturalidade ("oii, sumiu kkk") e responda ao que a pessoa disse AGORA. Não responda perguntas antigas que já foram resolvidas.
+- Só ofereça o que existe: se catalog_summary.new_for_this_customer for 0, a pessoa já tem tudo; nunca diga "quer ver outras fotos?". Antes de oferecer algo, confirme pela busca que existe.
+- Nunca mande duas respostas que se contradizem; se não tem, diga uma vez, de um jeito só.
 ${rulesOf(ai).free ? `
 # VALOR LIVRE (estas regras valem acima das de preço) — objetivo: nunca perder a venda e aumentar o ticket
 - Perguntou o preço ("quanto é?", "quanto custa?") ou quer um item: diga o preço do item de forma direta (ex.: "essa sai por R$ 15 😊"). Não responda com outra pergunta sobre quanto ela pagaria.
@@ -1098,6 +1111,11 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     if (cleaned.length) replies = cleaned;
   }
 
+  // o servidor acabou de confirmar o pagamento e mandar o conteúdo: "paguei" não precisa de "finalizando o envio…"
+  if (!dry && final && /(finaliz|s[oó] um instante|enviando|estou verificando|j[aá] (te )?(mandei|enviei)|foi enviad|pagamento (confirmado|aprovado|caiu))/i.test(replies.join(" "))) {
+    const { data: fresh } = await sb.from("orders").select("id").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).eq("status", "pago").gt("paid_at", new Date(Date.now() - 180_000).toISOString()).limit(1);
+    if (fresh?.length) { replies = []; t.queue = t.queue.filter((q: any) => !q.text); (t.blocked ||= []).push({ stage: "reply", rule: "pagamento_ja_anunciado_pelo_servidor" }); }
+  }
   if (dry) return { replies, intents, state, action, tools: t.tools, queued: t.queue.length, blocked: t.blocked,
     charge: t.s.dryCharge || null, previews: t.s.sent?.length || 0, handoff: did("request_human_support") };
 

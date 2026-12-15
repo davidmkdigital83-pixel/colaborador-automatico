@@ -44,4 +44,7 @@ async function call(body) {
   }
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => { call(msg).then(reply); return true; });
+chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg?.op === 'sleep') { setTimeout(() => reply({ ok: true }), Math.max(0, Math.min(Number(msg.ms) || 0, 30000))); return true; }
+  call(msg).then(reply); return true;
+});

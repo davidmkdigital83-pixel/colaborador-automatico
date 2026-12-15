@@ -3,7 +3,16 @@
   const TAG = '__colab_auto';
   const out = (type, data) => window.postMessage({ [TAG]: 1, dir: 'toExt', type, data }, '*');
   const wid = (x) => (x ? x._serialized || String(x) : '');
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // pausa medida pelo serviço da extensão: o Chrome atrasa timers de abas em segundo plano (até 1 min),
+  // o que deixava o "digitando…" e os envios parados. Se o serviço não responder, cai no timer comum.
+  const waits = new Map(); let wid0 = 0;
+  const sleep = (ms) => new Promise((r) => {
+    const id = ++wid0; let done = false;
+    const fin = () => { if (done) return; done = true; waits.delete(id); r(); };
+    waits.set(id, fin);
+    out('sleep', { id, ms });
+    setTimeout(fin, ms + 60000); // reserva: nunca fica preso
+  });
   const mine = new Map(); // "chat|texto" enviados pelo bot (para não confundir com resposta manual)
   const key = (chat, text) => chat + '|' + String(text || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, '').trim().slice(0, 200);
   const mark = (chat, text) => { mine.set(key(chat, text), Date.now()); for (const [k, t] of mine) if (Date.now() - t > 180000) mine.delete(k); };
@@ -126,6 +135,7 @@
     if (ev.source !== window || !d || !d[TAG] || d.dir !== 'toPage') return;
     if (d.type === 'send') enqueue(d.data);
     if (d.type === 'hello') hello();
+    if (d.type === 'woke') { const f = waits.get(d.data?.id); if (f) f(); }
   });
 
   (async () => {

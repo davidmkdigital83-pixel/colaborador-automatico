@@ -79,7 +79,12 @@ export const handler = async (req: Request): Promise<Response> => {
       }
       case "poll": {
         await sb.from("bots").update({ last_seen: now, status: "ativo" }).eq("id", bot.id);
-        return json({ ok: true, out: await claim(bot) });
+        // espera longa (até ~20 s): a extensão pergunta de novo assim que recebe a resposta, sem depender de timer
+        // (o Chrome atrasa timers de abas em segundo plano para 1 vez por minuto)
+        const until = Date.now() + (b.wait ? 20_000 : 0);
+        let out = await claim(bot);
+        while (!out.length && Date.now() < until) { await new Promise((r) => setTimeout(r, 700)); out = await claim(bot); }
+        return json({ ok: true, out });
       }
       case "ack": {
         for (const r of (Array.isArray(b.results) ? b.results : []).slice(0, 50)) {
