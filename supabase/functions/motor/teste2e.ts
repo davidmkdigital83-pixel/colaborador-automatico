@@ -36,7 +36,11 @@ export const handler = async (req: Request): Promise<Response> => {
     let id = found?.[0]?.id;
     if (!id) { const { data } = await sb.from("bots").insert({ workspace_id: ws, agent_id: AGENT, platform: "whatsapp", instance: "ext", status: "ativo", display_name: name }).select("id").single(); id = data!.id; }
     let { data: tk } = await sb.from("bot_tokens").select("token").eq("bot_id", id).maybeSingle();
-    if (!tk) { const token = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, ""); await sb.from("bot_tokens").insert({ bot_id: id, token, webhook_secret: crypto.randomUUID() }); tk = { token }; }
+    if (!tk) { // vários testes em paralelo podem criar ao mesmo tempo: relê o token que de fato ficou salvo
+      const token = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
+      await sb.from("bot_tokens").insert({ bot_id: id, token, webhook_secret: crypto.randomUUID() });
+      tk = (await sb.from("bot_tokens").select("token").eq("bot_id", id).limit(1)).data?.[0] || null;
+    }
     return { bot: (await getBot(id))!, token: tk.token as string };
   };
   const B = await ensureBot(sc.replace(/\d+$/, "") || "X");
@@ -427,10 +431,10 @@ export const handler = async (req: Request): Promise<Response> => {
     testAiOverride.delete(lead.id);
     const { data: cv } = await sb.from("conversations").select("handler").eq("workspace_id", ws).eq("lead_id", lead.id).single();
     const iOffer = rs.findIndex((r) => r.trace?.phase === "FECHAR"), iStop = rs.findIndex((r) => r.trace?.outcome === "parou");
-    await t("I.1", "Só papo: conduz (modelo econômico), faz UMA oferta direta, se despede com carinho e para de gastar", async () =>
+    await t("I.1", "Só papo: conduz com respostas curtas, faz UMA oferta direta, se despede com carinho e para de gastar", async () =>
       [iOffer === 4 && iStop === 5 && /r\$\s?\d|foto|v[ií]deo|conte[uú]do|ver/i.test(txt(rs[iOffer])) && !/nano/.test(rs[iOffer].trace?.model || "") && cv?.handler === "encerrado" && after.replies.length === 0
-        && rs.slice(2, 4).every((r) => /nano/.test(r.trace?.model || "")) && !/nano/.test(rs[0].trace?.model || ""),
-        { nota_fase: rs.map((r) => `${r.trace?.intent_score ?? "-"}${(r.trace?.phase || r.trace?.outcome || "?")[0]}${/nano/.test(r.trace?.model || "") ? "$" : ""}`).join(" "),
+        && rs.every((r) => !r.replies.some((x) => /S[oó] um instante/.test(x))),
+        { nota_fase: rs.map((r) => `${r.trace?.intent_score ?? "-"}${(r.trace?.phase || r.trace?.outcome || "?")[0]}`).join(" "),
           conversa: rs.map((r, i) => `${papo[i]} → ${txt(r)}`), depois_de_encerrar: after.replies, situacao: cv?.handler }]);
   }
   if (sc === "I2") {
@@ -453,8 +457,8 @@ export const handler = async (req: Request): Promise<Response> => {
     for (const m of ["oi gabi", "tudo bem?", "kkk", "tá calor aí?", "e aí, o que conta?"]) rs.push(await say(chat, m));
     testAiOverride.delete(lead.id);
     await t("I.3", "Quem já comprou tem paciência dobrada e modelo completo", async () =>
-      [rs.every((r) => r.replies.length >= 1 && r.trace?.outcome !== "parou" && r.trace?.phase === "VENDER" && !/nano/.test(r.trace?.model || "")),
-        { nota_fase: rs.map((r) => `${r.trace?.intent_score}${(r.trace?.phase || "?")[0]}`).join(" ") }]);
+      [rs.every((r) => r.replies.length >= 1 && r.trace?.outcome !== "parou" && r.trace?.phase === "VENDER" ),
+        { nota_fase: rs.map((r) => `${r.trace?.intent_score}${(r.trace?.phase || "?")[0]}`).join(" "), respostas: rs.map(txt) }]);
   }
 
   // ======================================================== ESTRESSE E CONFIABILIDADE

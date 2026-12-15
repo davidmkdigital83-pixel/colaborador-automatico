@@ -950,7 +950,8 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   const ctx = await getContext(t);
   if (t.eng) (ctx as any).engagement = { interest_score: t.eng.eng.score, phase: t.eng.phase, instruction: PHASE_HINT[t.eng.phase as Phase] };
   const cheapTurn = !!t.eng?.cheap && !dry && t.eng.phase === "CONDUZIR"; // a oferta final (FECHAR) usa sempre o modelo principal
-  const turnModel = cheapTurn ? String(ai.cheapModel || "gpt-4.1-nano") : sec.openai_model;
+  // troca de modelo só se o agente tiver um modelo econômico configurado (o nano falhou nos testes); sem isso, economiza só no tamanho da resposta
+  const turnModel = cheapTurn && ai.cheapModel ? String(ai.cheapModel) : sec.openai_model;
   s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-16);
   const messages: any[] = [
     { role: "system", content: systemPrompt(t, channel) },
@@ -1010,6 +1011,16 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     replies = chk.replies;
   }
   if (!replies.length) replies = ["Só um instante que já te respondo 🙏"];
+  // fase FECHAR: a oferta direta é garantida pelo servidor (se o modelo não ofereceu nada, acrescenta o degrau de entrada)
+  if (t.eng?.phase === "FECHAR" && final && !/r\$\s?\d|\bfoto|\bv[ií]deo|\bpack|\bconte[uú]do/i.test(replies.join(" "))) {
+    const owned = dry ? new Set<string>() : await ownedIds(lead.workspace_id, lead.id);
+    const pool = (t.catalog || []).filter((c: any) => String(c.id).startsWith("c:") && !owned.has(c.id));
+    const r0 = rulesOf(ai);
+    const entry = r0.free ? buildLadder(pool, r0.freeMin)[0] : null;
+    const cheapest = [...pool].filter((c: any) => c.kind === "PHOTO" || c.kind === "VIDEO").sort((a: any, b: any) => a.price_cents - b.price_cents)[0];
+    const item = entry?.items[0] || cheapest, price = entry?.price_cents ?? cheapest?.price_cents;
+    if (item && price) { replies.push(`Ah, e se quiser um mimo: com ${brl(price)} eu já te mando ${item.kind === "VIDEO" ? "o" : "a"} ${String(item.name).toLowerCase()} 😉`); (t.blocked ||= []).push({ stage: "reply", rule: "oferta_final_garantida" }); }
+  }
   // cliente conhecido voltando: a primeira resposta usa o nome (continuidade garantida pelo servidor, não só pelo modelo)
   const memName = (ctx.long_term_memory as any)?.nome;
   const known = ctx.greeting_hint && memName && (ctx.returning_after_hours || 0) >= 6 ? String(memName).split(" ")[0] : "";
