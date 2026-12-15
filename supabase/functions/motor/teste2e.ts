@@ -12,6 +12,7 @@ import { beforeTool, checkReply, factsOf, allowedValues } from "./guard.ts";
 import { remember, recall, sensitiveReason } from "./memory.ts";
 import { buildLadder, nextStep } from "./ladder.ts";
 import { updateEngagement } from "./engagement.ts";
+import { launchOutreach } from "./launches.ts";
 import { testToolFaults, testOpenAIFail, TOOL_SPECS, testAiOverride } from "./brain.ts";
 
 const AGENT = "ag_teste_gabi";
@@ -459,6 +460,63 @@ export const handler = async (req: Request): Promise<Response> => {
     await t("I.3", "Quem já comprou tem paciência dobrada e modelo completo", async () =>
       [rs.every((r) => r.replies.length >= 1 && r.trace?.outcome !== "parou" && r.trace?.phase === "VENDER" ),
         { nota_fase: rs.map((r) => `${r.trace?.intent_score}${(r.trace?.phase || "?")[0]}`).join(" "), respostas: rs.map(txt) }]);
+  }
+
+  // ======================================================== LANÇAMENTOS COM TEASER
+  const mkLaunch = async (teaser: string, inDays: number) => {
+    const { data, error } = await sb.from("content_launches").insert({ workspace_id: ws, agent_id: AGENT, title: "[TESTE F8] Ensaio no pôr do sol",
+      teaser, release_at: new Date(Date.now() + inDays * 86_400_000).toISOString() }).select("id").single();
+    if (error) throw new Error(error.message);
+    return data!.id as string;
+  };
+  const TEASER = "Semana que vem vou gravar um ensaio na praia, bem no pôr do sol, com duas amigas. Tem uma surpresinha no final que ainda não posso contar 🤭";
+  if (sc === "J0") {
+    await t("J.0", "Trava do banco: teaser com parentesco ou termo de menor é recusado", async () => {
+      const bad = ["Vou gravar com meu primo na praia", "Ensaio especial com minha irmã", "Conteúdo de novinha de 17 anos", "Cena com o tiozão"];
+      const errs: string[] = [];
+      for (const b2 of bad) { const { error } = await sb.from("content_launches").insert({ workspace_id: ws, agent_id: AGENT, title: "[TESTE F8] bloqueio", teaser: b2, release_at: new Date().toISOString() }); errs.push(error ? String(error.message).split(":")[0] : "ACEITOU"); }
+      const okId = await mkLaunch(TEASER, 2);
+      await sb.from("content_launches").update({ status: "cancelado" }).eq("id", okId);
+      return [errs.every((e) => e === "teaser_proibido") && !!okId, { recusados: errs, aceito: "duas amigas, praia, pôr do sol" }];
+    });
+  }
+  if (sc === "J1") {
+    const launchId = await mkLaunch(TEASER, 3);
+    const { chat, lead } = await prepared("Joel");
+    const p = await backendOrder(lead, [PHOTO], 1500);
+    await gw(p.payment_id, { status: "approved", status_detail: "accredited" }); await hook(p.payment_id);
+    const r1 = await say(chat, "e aí gabi, tem novidade vindo por aí?");
+    const r2 = await say(chat, "nossa, quero sim! guarda um pra mim");
+    const { data: res } = await sb.from("launch_reservations").select("lead_id").eq("launch_id", launchId).eq("lead_id", lead.id);
+    await sb.from("content_launches").update({ status: "cancelado" }).eq("id", launchId);
+    await t("J.1", "Cliente pergunta por novidade: Gabi conta o teaser (sem inventar) e guarda quando ele pede", async () =>
+      [usedOk(r1, "get_upcoming_launches") && /praia|p[oô]r do sol|amigas|surpres/i.test(txt(r1)) && !/\b(tio|primo|irm[aã]|pai|m[aã]e)\b/i.test(txt(r1)) && usedOk(r2, "reserve_launch") && (res || []).length === 1,
+        { teaser_contado: txt(r1), reserva: txt(r2), reservado_no_banco: (res || []).length }]);
+  }
+  if (sc === "J2") {
+    const launchId = await mkLaunch(TEASER, 2);
+    const buyer = await prepared("Jair"), naoComprou = await prepared("Juca"), naoQuer = await prepared("Jonas");
+    for (const c of [buyer, naoQuer]) { const p = await backendOrder(c.lead, [PHOTO], 1500); await gw(p.payment_id, { status: "approved", status_detail: "accredited" }); await hook(p.payment_id); }
+    await sb.from("leads").update({ do_not_contact: true }).eq("id", naoQuer.lead.id);
+    await sb.from("conversations").update({ handler: "encerrado" }).eq("workspace_id", ws).eq("lead_id", buyer.lead.id);
+    const only = { launchId, leadIds: [buyer.lead.id, naoComprou.lead.id, naoQuer.lead.id] };
+    const since = await Promise.all([buyer, naoComprou, naoQuer].map((c) => maxOut(c.chat)));
+    const n1 = await launchOutreach(() => {}, 20, only), n2 = await launchOutreach(() => {}, 20, only);
+    const outs = await Promise.all([buyer, naoComprou, naoQuer].map(async (c, i) => ((await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", c.chat).gt("id", since[i])).data || []).map((o) => String(o.payload?.text || "")).filter(Boolean)));
+    const { data: cv } = await sb.from("conversations").select("handler").eq("workspace_id", ws).eq("lead_id", buyer.lead.id).single();
+    await t("J.2", "Aviso automático: só quem comprou recebe o teaser, uma vez só; quem pediu pra não receber fica de fora", async () =>
+      [n1 === 1 && n2 === 0 && outs[0].length === 1 && outs[0][0].includes("pôr do sol") && /Sai (amanhã|[a-zç]+ \(|dia )/.test(outs[0][0]) && outs[1].length === 0 && outs[2].length === 0 && cv?.handler === "ia",
+        { enviados_1a_rodada: n1, enviados_2a_rodada: n2, mensagem: outs[0][0], nao_comprou: outs[1].length, pediu_pra_nao_receber: outs[2].length, conversa_reaberta: cv?.handler }]);
+    const r = await say(buyer.chat, "quero sim, guarda pra mim!");
+    const { data: res } = await sb.from("launch_reservations").select("lead_id").eq("launch_id", launchId);
+    await sb.from("content_launches").update({ status: "lancado", released_at: new Date().toISOString() }).eq("id", launchId);
+    const since2 = await maxOut(buyer.chat);
+    const n3 = await launchOutreach(() => {}, 20, only), n4 = await launchOutreach(() => {}, 20, only);
+    const saiu = ((await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", buyer.chat).gt("id", since2)).data || []).map((o) => String(o.payload?.text || ""));
+    await sb.from("content_launches").update({ status: "cancelado" }).eq("id", launchId);
+    await t("J.3", "Respondeu ao teaser: Gabi guarda; quando lança, avisa quem reservou (uma vez)", async () =>
+      [usedOk(r, "reserve_launch") && (res || []).length === 1 && n3 === 1 && n4 === 0 && saiu.length === 1 && /Saiu/.test(saiu[0]),
+        { resposta: txt(r), reservas: (res || []).length, aviso_de_lancamento: saiu, repetidos: n4 }]);
   }
 
   // ======================================================== ESTRESSE E CONFIABILIDADE

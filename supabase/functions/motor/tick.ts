@@ -4,6 +4,7 @@ import { canRecover, recoveryText, rulesOf, event, expireOffers } from "./sales.
 import { reconcilePayments } from "./payment_adapter.ts";
 import { sweepDeliveries } from "./delivery.ts";
 import { resumeInbox } from "./engine.ts";
+import { launchOutreach } from "./launches.ts";
 import { sb, json, getBot, getAgent, getSession, setSession, send, fill, brl, productButtons, createPix, tgCall, evo, waRaw, mediaUrls, toTelegramHtml, Lead, Bot } from "./engine.ts";
 
 const DAY = 86_400_000;
@@ -32,6 +33,8 @@ export const handler = async (req: Request): Promise<Response> => {
     await scheduled(count);
     // 4) mensagens que ficaram sem resposta (processo caiu no meio)
     await resumeInbox(count);
+    // 5) lançamentos: teaser para quem já comprou e aviso de "saiu" para quem reservou
+    await launchOutreach(count);
   } catch (e) { console.error("tick", e); }
   return json({ ok: true, done, ms: Date.now() - started });
 };

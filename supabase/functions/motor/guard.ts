@@ -7,7 +7,7 @@ export type Blocked = { stage: "tool" | "reply"; rule: string; tool?: string; de
 // ferramentas que mostram preço/conteúdo ou movem dinheiro/arquivo: exigem maioridade confirmada (conteúdo +18)
 export const AGE_GATED = new Set(["search_content", "search_photos", "search_videos", "search_packs", "get_content_details", "get_pack_details",
   "get_content_preview", "send_preview", "calculate_offer", "build_bundle", "compare_products", "get_upsell", "generate_pix", "resend_pix", "renew_pix",
-  "send_photo", "send_video", "send_pack", "retry_delivery"]);
+  "send_photo", "send_video", "send_pack", "retry_delivery", "get_upcoming_launches", "reserve_launch"]);
 // ferramentas que não podem rodar para contato bloqueado
 const COMMERCIAL = new Set([...AGE_GATED, "register_decision", "check_payment", "get_payment_details", "cancel_payment", "get_order_status",
   "get_delivery_status", "get_order_delivery"]);

@@ -6,6 +6,7 @@ import { beforeTool, checkReply, factsOf, allowedValues, Blocked } from "./guard
 import { remember, recall } from "./memory.ts";
 import { buildLadder, nextStep, describe, Tier } from "./ladder.ts";
 import { updateEngagement, PHASE_HINT, Phase } from "./engagement.ts";
+import { upcomingLaunches, reserveLaunch } from "./launches.ts";
 import { writeTrace, newTrace, TraceData } from "./trace.ts";
 import { sb, send, logMsg, getAgent, secrets, getSession, setSession, createPix, fulfill, brl, fill, cancelJobs, floorFor, mediaUrls, Bot, Lead, Out } from "./engine.ts";
 import { agentLog, getMemory, saveMemory } from "./content.ts";
@@ -92,6 +93,8 @@ export async function getContext(t: Turn) {
     long_term_memory: longTerm,
     preference_memory: prefs,
     conversation_summary: summary || null,
+    recent_launch_message: t.s.launchNotice && Date.now() - t.s.launchNotice.at < 3 * 86_400_000 ? { launch_id: t.s.launchNotice.launch_id, kind: t.s.launchNotice.kind,
+      hint: t.s.launchNotice.kind === "teaser" ? "você contou um teaser de lançamento; se a pessoa quiser, use reserve_launch com este launch_id" : "você avisou que o lançamento saiu; se a pessoa quiser, siga a venda normal (o conteúdo já está no catálogo)" } : undefined,
     memory_notes: memMeta.stale.length || memMeta.changed.length ? {
       possibly_outdated: memMeta.stale.length ? memMeta.stale : undefined, // confirme com naturalidade antes de usar
       changed_recently: memMeta.changed.length ? memMeta.changed : undefined } : undefined,
@@ -147,6 +150,8 @@ export const TOOL_SPECS = [
   { name: "retry_delivery", description: "Tenta de novo o que falhou. Se a pessoa diz que não recebeu um arquivo já enviado, use customer_reported_missing=true (1 reenvio controlado; o que já foi confirmado como entregue não é reenviado).", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" }, customer_reported_missing: { type: "boolean" } } } },
   { name: "get_customer_memory", description: "Lê a memória salva desta pessoa.", parameters: { type: "object", properties: {} } },
   { name: "save_customer_memory", description: "Salva fatos úteis que a pessoa contou (nome, preferências, interesses, estilo). Nunca dados sensíveis (documentos, endereço, saúde, dados bancários).", parameters: { type: "object", properties: { data: { type: "object", properties: { nome: { type: "string" }, preferences: { type: "string" }, interests: { type: "string" }, communication_style: { type: "string" }, relevant_information: { type: "string" } } } }, required: ["data"] } },
+  { name: "get_upcoming_launches", description: "Próximos lançamentos (conteúdos que ainda vão sair) com o teaser escrito pela dona. Use quando a pessoa perguntar por novidades ou quando for natural criar expectativa com quem já comprou.", parameters: { type: "object", properties: {} } },
+  { name: "reserve_launch", description: "Guarda um lançamento para a pessoa (ela será avisada quando sair).", parameters: { type: "object", properties: { launch_id: { type: "string" } }, required: ["launch_id"] } },
   { name: "request_delivery_support", description: "Chama uma pessoa da equipe para resolver uma entrega com problema.", parameters: { type: "object", properties: { order_id: { type: "string" }, reason: { type: "string" } }, required: ["reason"] } },
   { name: "request_human_support", description: "Passa a conversa para uma pessoa da equipe (pedido explícito, reclamação, reembolso, problema que você não resolve).", parameters: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] } },
 ];
@@ -725,6 +730,16 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       return { ok: true, actions: r.actions, order_state: r.delivery.order_state, files: r.delivery.files, say: r.delivery.say,
         hint: "conte o que aconteceu de verdade: 'reenviando' só quando a ação disser; 'entrega_confirmada' = chegou no aparelho; 'reenvio_ja_feito' = chame suporte" };
     }
+    case "get_upcoming_launches": {
+      const g = needAge(t); if (g) return g;
+      const list = await upcomingLaunches(ws, t.bot.agent_id || null, t.dry ? undefined : t.lead.id);
+      return { ok: true, launches: list, hint: list.length ? "conte o teaser como uma historinha curta, gere curiosidade e diga quando sai; ofereça guardar (reserve_launch). Use só o que está no teaser: não invente cenas, nomes ou detalhes, nunca seja explícita." : "não há lançamento agendado: não prometa nada" };
+    }
+    case "reserve_launch": {
+      const g = needAge(t); if (g) return g;
+      if (t.dry) return { ok: true, simulated: true };
+      return await reserveLaunch(ws, t.lead.id, String(args.launch_id || ""));
+    }
     case "request_delivery_support": {
       if (t.dry) return { ok: true, simulated: true };
       const o = await orderFor(t, args.order_id ? String(args.order_id) : undefined);
@@ -787,9 +802,10 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 # REGRAS COMERCIAIS (o sistema valida tudo)
 - Preços, prévias, pedidos, Pix, pagamentos e entregas: SEMPRE pelas ferramentas. Nunca invente preço, item, desconto, status de pagamento ou entrega.
 - Fale de produtos só depois de search_content (ou search_photos / search_videos / search_packs). Descreva só o que a ferramenta devolveu: nunca invente arquivos, cenas ou descrições. O que vem num pack: get_pack_details. Para preço ou proposta do cliente, use calculate_offer e siga o resultado (aceitar ou contrapropor exatamente o valor retornado).
-- Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. O QR Code e o copia e cola são enviados pelo sistema logo depois da sua mensagem — não escreva código Pix.
+- Gere o Pix (generate_pix) só quando a pessoa aceitou claramente itens e valor. Se ela já pediu o Pix ("manda o pix", "quero, pode gerar") e o item e o preço estão claros, gere NA HORA — não pergunte de novo se pode gerar. O QR Code e o copia e cola são enviados pelo sistema logo depois da sua mensagem — não escreva código Pix.
 - "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado (use a frase "say" como base). Nunca diga que o dinheiro chegou sem payment_status APPROVED. Pagamento aprovado não significa entrega concluída.
 - PIX expirado/cancelado e a pessoa ainda quer → renew_pix. Desistiu antes de pagar → register_decision cancel (cancela o PIX).
+- LANÇAMENTOS: quando a pessoa perguntar por novidades (ou já comprou e a conversa permitir), use get_upcoming_launches e conte o teaser como uma historinha curta que gera expectativa ("semana que vem vou gravar…"), dizendo quando sai, e ofereça guardar (reserve_launch). Só o que está no teaser: nada inventado, nunca explícito, nunca parentes.
 - Entregas só de pedidos pagos (send_photo / send_video / send_pack); a entrega é automática após o pagamento. Só diga "enviei" quando o estado for SENT/DELIVERED/READ; em envio → "Estou finalizando o envio pra você. Só um instante."; falha → "Tive um probleminha técnico no envio. Vou verificar isso pra você." Não recebeu → retry_delivery. Pergunta se chegou/recebeu/cadê o conteúdo de algo já comprado → get_delivery_status do pedido em last_paid_order (nunca gere Pix de novo para o que a pessoa já comprou). Prévias só pela get_content_preview.
 - Se uma ferramenta falhar, não finja sucesso e não explique o erro técnico para a pessoa: corrija e tente de novo, ou diga com naturalidade que vai verificar.
 - A liberação do conteúdo é AUTOMÁTICA quando o pagamento cai: não peça para a pessoa avisar nem para mandar comprovante (comprovante não libera nada).
@@ -948,7 +964,16 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   if (!dry && /(n[aã]o (me )?(mand[ae]|envi[ae]) mais( mensage)?|para(r)? de me mandar|pare de (me )?mandar|n[aã]o quero (mais )?receber|me tira (da|dessa) lista)/i.test(text)) await optOut(lead.workspace_id, lead.id);
   const channel = bot.platform === "telegram" ? "Telegram" : "WhatsApp";
   const ctx = await getContext(t);
-  if (t.eng) (ctx as any).engagement = { interest_score: t.eng.eng.score, phase: t.eng.phase, instruction: PHASE_HINT[t.eng.phase as Phase] };
+  if (t.eng) {
+    // CONDUZIR: convite para o conteúdo espaçado (nunca no começo, nunca em duas mensagens seguidas)
+    let instruction = PHASE_HINT[t.eng.phase as Phase];
+    if (t.eng.phase === "CONDUZIR") {
+      const nudge = t.eng.eng.idle >= 2 && !(s.eng?.nudgedAt && (s.turns || 0) - s.eng.nudgedAt < 2);
+      instruction = nudge ? instruction : "responda curto e natural, como numa conversa entre pessoas. Desta vez NÃO convide para conteúdo e NÃO liste produtos.";
+      if (nudge && !dry) s.eng = { ...s.eng, nudgedAt: s.turns || 0 };
+    }
+    (ctx as any).engagement = { interest_score: t.eng.eng.score, phase: t.eng.phase, instruction };
+  }
   const cheapTurn = !!t.eng?.cheap && !dry && t.eng.phase === "CONDUZIR"; // a oferta final (FECHAR) usa sempre o modelo principal
   // troca de modelo só se o agente tiver um modelo econômico configurado (o nano falhou nos testes); sem isso, economiza só no tamanho da resposta
   const turnModel = cheapTurn && ai.cheapModel ? String(ai.cheapModel) : sec.openai_model;
