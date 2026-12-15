@@ -4,7 +4,7 @@
 //  • quem já comprou tem piso alto (vale manter o relacionamento)
 // Fases: VENDER (conversa à vontade) · CONDUZIR (puxa de leve pro conteúdo) · FECHAR (UMA oferta direta; sem interesse → despedida carinhosa)
 // Economia: em papo solto de nota baixa, a resposta é curta e usa um modelo mais barato.
-export type Eng = { score: number; idle: number; closeOffered?: boolean; paid?: number };
+export type Eng = { score: number; idle: number; closeOffered?: boolean; paid?: number; nudgedAt?: number };
 export type Phase = "VENDER" | "CONDUZIR" | "FECHAR";
 export type EngOpts = { closeAfterIdle: number; buyerFloor: number };
 
@@ -22,7 +22,7 @@ export function signalsOf(text: string) {
 
 /** Atualiza a nota a cada mensagem do cliente. paidCount = pedidos pagos até agora (compra nova também é sinal). */
 export function updateEngagement(prev: Eng | undefined, text: string, paidCount: number, o: EngOpts) {
-  const e: Eng = { score: prev?.score ?? 20, idle: prev?.idle ?? 0, closeOffered: prev?.closeOffered, paid: prev?.paid ?? paidCount };
+  const e: Eng = { ...(prev || {}), score: prev?.score ?? 20, idle: prev?.idle ?? 0, closeOffered: prev?.closeOffered, paid: prev?.paid ?? paidCount }; // mantém campos extras (ex.: quando foi o último convite)
   const sig = signalsOf(text);
   const bought = paidCount > (e.paid ?? 0);
   if (sig.points > 0 || bought) { e.score = Math.min(100, e.score + sig.points + (bought ? 40 : 0)); e.idle = 0; e.closeOffered = false; }

@@ -464,7 +464,7 @@ export const handler = async (req: Request): Promise<Response> => {
 
   // ======================================================== LANÇAMENTOS COM TEASER
   const mkLaunch = async (teaser: string, inDays: number) => {
-    const { data, error } = await sb.from("content_launches").insert({ workspace_id: ws, agent_id: AGENT, title: "[TESTE F8] Ensaio no pôr do sol",
+    const { data, error } = await sb.from("content_launches").insert({ workspace_id: ws, agent_id: AGENT, title: `[TESTE F8 ${crypto.randomUUID().slice(0, 4)}] Ensaio no pôr do sol`,
       teaser, release_at: new Date(Date.now() + inDays * 86_400_000).toISOString() }).select("id").single();
     if (error) throw new Error(error.message);
     return data!.id as string;
@@ -517,6 +517,23 @@ export const handler = async (req: Request): Promise<Response> => {
     await t("J.3", "Respondeu ao teaser: Gabi guarda; quando lança, avisa quem reservou (uma vez)", async () =>
       [usedOk(r, "reserve_launch") && (res || []).length === 1 && n3 === 1 && n4 === 0 && saiu.length === 1 && /saiu/i.test(saiu[0]),
         { resposta: txt(r), reservas: (res || []).length, aviso_de_lancamento: saiu, repetidos: n4 }]);
+  }
+
+  if (sc === "J4") {
+    // simula o modelo afirmando "já guardei" sem chamar a ferramenta: o servidor guarda de verdade ou tira a frase
+    const launchId = await mkLaunch(TEASER, 3);
+    const { chat, lead } = await prepared("Jota");
+    const s0 = await getSession(lead); s0.launchNotice = { launch_id: launchId, kind: "teaser", at: Date.now() }; await setSession(lead, s0);
+    testToolFaults.set(lead.id, new Set(["reserve_launch"])); // a ferramenta "falha": o modelo não consegue reservar por ela
+    const r = await say(chat, "quero sim, guarda pra mim");
+    testToolFaults.delete(lead.id);
+    const { data: res } = await sb.from("launch_reservations").select("lead_id").eq("launch_id", launchId).eq("lead_id", lead.id);
+    await sb.from("content_launches").update({ status: "cancelado" }).eq("id", launchId);
+    const rules = (r.trace?.blocked || []).map((b: any) => b.rule);
+    const claims = /\b(guardei|reservei)\b/i.test(txt(r));
+    await t("J.4", "Se a Gabi diz que guardou, está guardado de verdade (o servidor reserva ou tira a frase)", async () =>
+      [(claims ? (res || []).length === 1 : true) && !(claims && rules.includes("afirmou_reserva_sem_reservar")),
+        { resposta: txt(r), reservado: (res || []).length, regras: rules }]);
   }
 
   // ======================================================== ESTRESSE E CONFIABILIDADE
