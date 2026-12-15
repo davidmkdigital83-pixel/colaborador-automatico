@@ -1037,7 +1037,9 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   const did = (n: string) => t.tools.some((x) => x.tool === n && x.ok);
   const facts = factsOf(t.results || []);
   if (/\b(j[aá] )?(guardei|reservei)\b|\bt[aá] (guardad|reservad)/i.test(replies.join(" ")) && !t.tools.some((x) => x.tool === "reserve_launch" && x.ok) && !dry) {
-    const cands = t.s.lastLaunchIds?.length === 1 ? t.s.lastLaunchIds : t.s.launchNotice?.kind === "teaser" ? [t.s.launchNotice.launch_id] : [];
+    // só reserva se a PESSOA pediu nesta mensagem; senão a frase sai (ninguém é inscrito sem querer)
+    const asked = /\b(guard|reserv|quero|sim|bora|pode|me avisa|avisa)/i.test(text);
+    const cands = !asked ? [] : t.s.launchNotice?.kind === "teaser" ? [t.s.launchNotice.launch_id] : t.s.lastLaunchIds?.length === 1 ? t.s.lastLaunchIds : [];
     const rr = cands.length === 1 ? await reserveLaunch(lead.workspace_id, lead.id, cands[0]) : { ok: false };
     if (rr.ok) (t.blocked ||= []).push({ stage: "reply", rule: "reserva_feita_pelo_servidor" });
     else { (t.blocked ||= []).push({ stage: "reply", rule: "afirmou_reserva_sem_reservar", detail: replies }); replies = replies.map((x) => x.replace(/[^.!?]*\b(guardei|reservei|t[aá] (guardad|reservad))[^.!?]*[.!?]?/gi, "").trim()).filter(Boolean); if (!replies.length) replies = ["Quer que eu guarde esse pra você? 😊"]; }
