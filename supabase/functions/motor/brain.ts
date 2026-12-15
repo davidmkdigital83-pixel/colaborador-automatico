@@ -601,7 +601,9 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
         bonus = await fillToValue(t, list, amt - baseSum);
         if (bonus.length) { list = [...list, ...bonus]; ids = list.map((i) => i.id); baseSum = list.reduce((a, i) => a + i.price_cents, 0); }
       }
-      if (amt !== listPrice && !(of && of.offered_value === amt) && !saidByCustomer && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: free ? "use um valor que a pessoa disse ou que você propôs pelo calculate_offer" : "valide o valor com calculate_offer antes" };
+      // degrau da escada: valor oferecido pelo próprio sistema para exatamente estes itens
+      const tierOk = free && t.s.free?.suggested?.[keyOf(ids)] === amt;
+      if (amt !== listPrice && !(of && of.offered_value === amt) && !saidByCustomer && !tierOk && !(t.dry && approvedBySession)) return { ok: false, error: "valor_nao_aprovado", hint: free ? "use um valor que a pessoa disse ou que você propôs pelo calculate_offer" : "valide o valor com calculate_offer antes" };
       if (t.dry) { t.s.dryCharge = { items: ids, amount: amt / 100 }; return { ok: true, simulated: true, order_id: "teste", amount: brl(amt) }; }
       // com bônus, a oferta aceita passa a ter a lista completa (a anterior é substituída)
       if (bonus.length && of) { await sb.from("offers").update({ offer_status: "SUPERSEDED" }).eq("id", of.id); of = null; }
