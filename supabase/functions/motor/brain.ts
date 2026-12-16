@@ -749,8 +749,11 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const cfg = callCfg(t.ai);
       if (!cfg) return { ok: false, error: "chamadas_desligadas", hint: "este perfil não faz chamada de vídeo: diga com leveza que não faz" };
       const durs = args.duration_min ? cfg.options.filter((o) => o.min === Math.round(Number(args.duration_min))) : cfg.options;
-      const wanted = args.wanted ? parseStart(String(args.wanted), cfg) : null;
-      const from = args.day ? parseStart(`${args.day} 00:00`, cfg) : wanted ? parseStart(`${String(args.wanted).replace(/\d{1,2}\s*(h|:)\s*\d{0,2}.*$/, "")} 00:00`, cfg) : null;
+      // horário que a pessoa pediu: do argumento ou, se o modelo não passou, da própria mensagem dela ("amanhã às 20h")
+      const said = /\b\d{1,2}\s*(h|:)\s*\d{0,2}/i.test(t.userText || "") ? String(t.userText) : "";
+      const wantedTxt = String(args.wanted || said || "");
+      const wanted = wantedTxt ? parseStart(wantedTxt, cfg) : null;
+      const from = args.day ? parseStart(`${args.day} 00:00`, cfg) : wanted ? new Date(wanted.getTime() - (local(wanted, cfg).min) * 60_000) : null;
       const dur = (durs[0] || cfg.options[0]).min;
       const slots = await freeSlots(t.bot.agent_id || "", cfg, dur, { from: from || undefined, days: from ? 1 : 2, limit: 80 });
       const fmt = (d: Date) => { const a = local(d, cfg); return `${a.y}-${String(a.mo).padStart(2, "0")}-${String(a.d).padStart(2, "0")} ${String(Math.floor(a.min / 60)).padStart(2, "0")}:${String(a.min % 60).padStart(2, "0")}`; };
@@ -762,7 +765,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const wantedFree = wanted ? slots.some((d) => d.getTime() === wanted.getTime()) : undefined;
       return { ok: true, now: nowLabel(cfg), options: cfg.options.map((o) => ({ duration_min: o.min, price: brl(o.price) })), hours: `das ${cfg.start} às ${cfg.end}`, duration_checked: dur,
         wanted: wanted ? { start: fmt(wanted), label: whenLabel(wanted, cfg), free: wantedFree } : undefined,
-        free_ranges: Object.fromEntries(byDay), example_starts: slots.slice(0, 3).map((d) => ({ start: fmt(d), label: whenLabel(d, cfg) })),
+        free_ranges: Object.fromEntries(byDay), example_starts: (wanted ? [...slots].sort((a, b) => Math.abs(a.getTime() - wanted.getTime()) - Math.abs(b.getTime() - wanted.getTime())) : slots).slice(0, 3).map((d) => ({ start: fmt(d), label: whenLabel(d, cfg) })),
         hint: wanted ? (wantedFree ? `o horário que a pessoa quer está livre: se ela já topou o valor, use book_call com start "${fmt(wanted)}"` : "esse horário não está livre: ofereça o mais perto dele dentro de free_ranges") : slots.length ? "ofereça 2 ou 3 horários de forma natural dentro das faixas livres" : "não há horário livre nesse período: ofereça outro dia" };
     }
     case "book_call": {
