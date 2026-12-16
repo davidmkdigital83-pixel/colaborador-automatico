@@ -674,6 +674,23 @@ export const handler = async (req: Request): Promise<Response> => {
       async (lead) => { const s = await getSession(lead); await setSession(lead, { ...s, lastTurnAt: Date.now() - 40 * 60_000, hist: [{ role: "user", content: "cadê a foto?" }, { role: "assistant", content: "deixa eu ver aqui" }] }); }, "Davi");
     return json({ scenario: sc, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
   }
+
+  // ======================================================== S0: prepara os arquivos fixos dos testes dentro da pasta da conta de homologação
+  if (sc === "S0") {
+    const moved: string[] = [];
+    for (const tbl of ["contents", "content_previews"]) {
+      const { data } = await sb.from(tbl).select("id,storage_path").eq("workspace_id", ws).not("storage_path", "is", null);
+      for (const r of data || []) {
+        if (String(r.storage_path).startsWith(ws + "/")) continue;
+        const to = `${ws}/${String(r.storage_path).split("/").pop()}`;
+        const { error } = await sb.storage.from("conteudo").copy(r.storage_path, to);
+        if (error && !/exist/i.test(error.message)) { moved.push(`${tbl}:${r.id} ERRO ${error.message}`); continue; }
+        await sb.from(tbl).update({ storage_path: to }).eq("id", r.id);
+        moved.push(`${tbl}:${r.id} → ${to}`);
+      }
+    }
+    return json({ scenario: sc, moved });
+  }
   if (sc === "J4") {
     // simula o modelo afirmando "já guardei" sem chamar a ferramenta: o servidor guarda de verdade ou tira a frase
     const launchId = await mkLaunch(TEASER, 3);
