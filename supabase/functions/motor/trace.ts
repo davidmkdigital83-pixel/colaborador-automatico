@@ -18,7 +18,7 @@ export async function writeTrace(d: TraceData) {
     await sb.from("interaction_traces").upsert({
       trace_id: d.trace, workspace_id: d.ws, lead_id: d.leadId, bot_id: d.botId || null, conversation_id: conv?.id || null, channel: d.channel || null,
       intents: d.intents || [], journey_state: d.state || null, action: d.action || null,
-      tools: (d.tools || []).map((t) => ({ tool: t.tool, ok: t.ok, ms: t.ms, error: t.error })), blocked: d.blocked || [],
+      tools: (d.tools || []).map((t: any) => ({ tool: t.tool, ok: t.ok, ms: t.ms, error: t.error, ...(t.args ? { args: t.args, out: t.out } : {}) })), blocked: d.blocked || [],
       replies_sent: d.replies || 0, attachments_sent: d.attachments || 0, order_ids: orderIds, payment_ids: paymentIds,
       outcome: d.outcome || "ok", error: d.error || null, ms: Date.now() - d.started,
       intent_score: d.intentScore ?? null, phase: d.phase || null, model: d.model || null,
