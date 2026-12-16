@@ -840,7 +840,8 @@ async function routeTool(t: Turn, name: string, rawArgs: string) {
   try {
     if (testToolFaults.get(t.lead.id)?.has(name)) throw new Error("falha simulada de banco/API");
     const res = await Promise.race([runTool(t, name, args), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 20_000))]) as any;
-    t.tools.push({ tool: name, ok: !!res?.ok, ms: Date.now() - t0, error: res?.ok ? undefined : res?.error });
+    t.tools.push({ tool: name, ok: !!res?.ok, ms: Date.now() - t0, error: res?.ok ? undefined : res?.error,
+      ...(/call/.test(name) ? { args, out: { wanted: res?.wanted, free: res?.free_ranges, when: res?.when } } : {}) } as any); // agenda: guarda o que foi pedido e respondido (auditoria)
     (t.results ||= []).push({ tool: name, res });
     return res;
   } catch (e) {
