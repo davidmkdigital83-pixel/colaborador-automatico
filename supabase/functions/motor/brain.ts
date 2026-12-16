@@ -1087,7 +1087,7 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
     if (final && askedPix && round < 4 && !t.tools.some((x) => ["generate_pix", "resend_pix", "renew_pix"].includes(x.tool))
       && /quer que eu (j[aá] )?(gere|mande|envie|fa[cç]a)|posso (gerar|mandar)|gero o pix\?|quer o pix\?/i.test(replyTxt) && !t.s.pixCorrected) {
       t.s.pixCorrected = true;
-      messages.push({ role: "assistant", content: r.msg.content || "" }, { role: "system", content: "A pessoa JÁ pediu o Pix nesta mensagem. Não pergunte de novo: gere agora com generate_pix (itens e valor já combinados) e responda confirmando." });
+      messages.push({ role: "assistant", content: r.msg.content || "" }, { role: "system", content: "A pessoa JÁ pediu o Pix nesta mensagem. Não pergunte de novo: gere agora — generate_pix para conteúdo (itens e valor já combinados) ou book_call para chamada de vídeo (duração e horário livre já combinados) — e responda confirmando." });
       final = null; continue;
     }
     // pediu atendimento humano e a IA só perguntou se pode chamar: corrige uma vez (chama agora)
