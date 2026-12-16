@@ -154,7 +154,7 @@ export const TOOL_SPECS = [
   { name: "retry_delivery", description: "Tenta de novo o que falhou. Se a pessoa diz que não recebeu um arquivo já enviado, use customer_reported_missing=true (1 reenvio controlado; o que já foi confirmado como entregue não é reenviado).", parameters: { type: "object", properties: { order_id: { type: "string" }, content_id: { type: "string" }, customer_reported_missing: { type: "boolean" } } } },
   { name: "get_customer_memory", description: "Lê a memória salva desta pessoa.", parameters: { type: "object", properties: {} } },
   { name: "save_customer_memory", description: "Salva fatos úteis que a pessoa contou (nome, preferências, interesses, estilo). Nunca dados sensíveis (documentos, endereço, saúde, dados bancários).", parameters: { type: "object", properties: { data: { type: "object", properties: { nome: { type: "string" }, preferences: { type: "string" }, interests: { type: "string" }, communication_style: { type: "string" }, relevant_information: { type: "string" } } } }, required: ["data"] } },
-  { name: "get_call_options", description: "Chamada de vídeo: durações, preços e horários LIVRES de verdade. Use antes de falar de horário. day: 'hoje', 'amanhã', um dia da semana ou 'YYYY-MM-DD' (opcional).", parameters: { type: "object", properties: { day: { type: "string" }, duration_min: { type: "number" } } } },
+  { name: "get_call_options", description: "Chamada de vídeo: durações, preços e horários LIVRES de verdade. Use antes de falar de horário. Se a pessoa já disse um horário, passe em wanted ('amanhã 20:00', 'YYYY-MM-DD HH:MM') para conferir se está livre. day: 'hoje', 'amanhã', dia da semana ou 'YYYY-MM-DD' (opcional).", parameters: { type: "object", properties: { day: { type: "string" }, wanted: { type: "string" }, duration_min: { type: "number" } } } },
   { name: "book_call", description: "Reserva o horário escolhido pela pessoa e gera o Pix da chamada de vídeo. Só depois que ela escolheu duração e horário (de get_call_options) e topou o valor.", parameters: { type: "object", properties: { duration_min: { type: "number" }, start: { type: "string", description: "horário escolhido, 'YYYY-MM-DD HH:MM' no horário local" } }, required: ["duration_min", "start"] } },
   { name: "get_my_calls", description: "Chamadas de vídeo desta pessoa (marcadas ou aguardando pagamento).", parameters: { type: "object", properties: {} } },
   { name: "get_upcoming_launches", description: "Próximos lançamentos (conteúdos que ainda vão sair) com o teaser escrito pela dona. Use quando a pessoa perguntar por novidades ou quando for natural criar expectativa com quem já comprou.", parameters: { type: "object", properties: {} } },
@@ -748,12 +748,21 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const cfg = callCfg(t.ai);
       if (!cfg) return { ok: false, error: "chamadas_desligadas", hint: "este perfil não faz chamada de vídeo: diga com leveza que não faz" };
       const durs = args.duration_min ? cfg.options.filter((o) => o.min === Math.round(Number(args.duration_min))) : cfg.options;
-      const from = args.day ? parseStart(`${args.day} 00:00`, cfg) : null;
+      const wanted = args.wanted ? parseStart(String(args.wanted), cfg) : null;
+      const from = args.day ? parseStart(`${args.day} 00:00`, cfg) : wanted ? parseStart(`${String(args.wanted).replace(/\d{1,2}\s*(h|:)\s*\d{0,2}.*$/, "")} 00:00`, cfg) : null;
       const dur = (durs[0] || cfg.options[0]).min;
-      const slots = await freeSlots(t.bot.agent_id || "", cfg, dur, { from: from || undefined, days: from ? 1 : 2, limit: 8 });
-      return { ok: true, options: cfg.options.map((o) => ({ duration_min: o.min, price: brl(o.price) })), hours: `todos os dias permitidos, das ${cfg.start} às ${cfg.end}`,
-        free_slots_for_duration: dur, free_slots: slots.map((d) => ({ start: (() => { const a = local(d, cfg); return `${a.y}-${String(a.mo).padStart(2, "0")}-${String(a.d).padStart(2, "0")} ${String(Math.floor(a.min / 60)).padStart(2, "0")}:${String(a.min % 60).padStart(2, "0")}`; })(), label: whenLabel(d, cfg) })),
-        hint: slots.length ? "ofereça 2 ou 3 horários de forma natural (use o label), sem listar tudo" : "não há horário livre nesse período: ofereça outro dia" };
+      const slots = await freeSlots(t.bot.agent_id || "", cfg, dur, { from: from || undefined, days: from ? 1 : 2, limit: 80 });
+      const fmt = (d: Date) => { const a = local(d, cfg); return `${a.y}-${String(a.mo).padStart(2, "0")}-${String(a.d).padStart(2, "0")} ${String(Math.floor(a.min / 60)).padStart(2, "0")}:${String(a.min % 60).padStart(2, "0")}`; };
+      // faixas livres por dia ("amanhã: 14:00 a 19:30, 21:00 a 23:00") — sem listar horário por horário
+      const byDay = new Map<string, string[]>(); let prev: Date | null = null, open: Date | null = null;
+      const close = (end: Date) => { const k = whenLabel(open!, cfg).replace(/ às .*/, ""); const hh = (d: Date) => fmt(d).slice(11); byDay.set(k, [...(byDay.get(k) || []), open!.getTime() === end.getTime() ? hh(open!) : `${hh(open!)} a ${hh(end)}`]); };
+      for (const d of slots) { if (prev && d.getTime() - prev.getTime() === cfg.step * 60_000 && whenLabel(d, cfg).replace(/ às .*/, "") === whenLabel(prev, cfg).replace(/ às .*/, "")) { prev = d; continue; } if (open) close(prev!); open = d; prev = d; }
+      if (open) close(prev!);
+      const wantedFree = wanted ? slots.some((d) => d.getTime() === wanted.getTime()) : undefined;
+      return { ok: true, options: cfg.options.map((o) => ({ duration_min: o.min, price: brl(o.price) })), hours: `das ${cfg.start} às ${cfg.end}`, duration_checked: dur,
+        wanted: wanted ? { start: fmt(wanted), label: whenLabel(wanted, cfg), free: wantedFree } : undefined,
+        free_ranges: Object.fromEntries(byDay), example_starts: slots.slice(0, 3).map((d) => ({ start: fmt(d), label: whenLabel(d, cfg) })),
+        hint: wanted ? (wantedFree ? `o horário que a pessoa quer está livre: se ela já topou o valor, use book_call com start "${fmt(wanted)}"` : "esse horário não está livre: ofereça o mais perto dele dentro de free_ranges") : slots.length ? "ofereça 2 ou 3 horários de forma natural dentro das faixas livres" : "não há horário livre nesse período: ofereça outro dia" };
     }
     case "book_call": {
       const g = needAge(t); if (g) return g;
@@ -872,7 +881,7 @@ ${ai.adult ? `- Conteúdo +18: antes de preços, prévias ou Pix, a idade precis
 ${callCfg(ai) ? `
 # CHAMADA DE VÍDEO (você vende e agenda; quem aparece na chamada é a ${id.name} de verdade, por um link)
 - Opções: ${callCfg(ai)!.options.map((o) => `${o.min} min por ${brl(o.price)}`).join(", ")}. Atendimento das ${callCfg(ai)!.start} às ${callCfg(ai)!.end}.
-- Quando a pessoa quiser chamada: combine a duração e use get_call_options para ver horários livres (nunca invente horário). Ofereça 2 ou 3 horários de forma natural. Quando ela escolher e topar o valor, book_call (gera o Pix).
+- Quando a pessoa quiser chamada: combine a duração e use get_call_options para ver horários livres (nunca invente horário). Se ela já disse um horário, passe em wanted para conferir. Ofereça 2 ou 3 horários de forma natural. Quando ela escolher e topar o valor (ou pedir o pix), chame book_call NO MESMO turno — não pergunte de novo.
 - Pagamento confirma a chamada; o link chega sozinho uns minutos antes. Não invente link e não diga que está confirmada antes do pagamento.
 - Não prometa o que vai acontecer na chamada nem descreva nada explícito. Marcou e quer saber do horário → get_my_calls.` : ""}
 - Reclamação, reembolso, pedido de humano ou algo que você não resolve: request_human_support.
