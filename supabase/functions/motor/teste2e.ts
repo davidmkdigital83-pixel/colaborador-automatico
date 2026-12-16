@@ -621,7 +621,7 @@ export const handler = async (req: Request): Promise<Response> => {
 
   // ======================================================== G: ROTEIRO DE CONVERSAS (humanização e venda) com a configuração da Gabi
   if (sc === "G1" || sc === "G2") {
-    const { data: gabi } = await sb.from("agents").select("ai").eq("workspace_id", ws).eq("id", String(b.agentRef || "ag_p9aihac")).maybeSingle();
+    const { data: gabi } = await sb.from("agents").select("ai").eq("id", String(b.agentRef || "ag_p9aihac")).maybeSingle(); // só a configuração (persona) do agente real; os dados ficam na homologação
     const AI = { ...(gabi?.ai || {}), adult: false, priceMode: "fixo" }; // mesma persona/estilo da Gabi real; catálogo do agente de teste
     const VIDEO = { id: "c:d3709c09-d5bb-4a3a-bbfe-63c7f16e573b", name: "Vídeo Praia", kind: "VIDEO", price_cents: 3000 };
     const PACK = { id: "c:c8012e83-c5ee-4bba-92e7-fd869f2ad804", name: "Pack Verão Completo", kind: "PACK", price_cents: 4000 };
