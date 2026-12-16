@@ -63,13 +63,13 @@ export function financialStatusOf(p: Gw, matches: boolean): FinStatus {
   }
 }
 export const CUSTOMER_MESSAGE: Record<FinStatus, string> = {
-  PENDING: "Seu PIX ainda está aguardando confirmação, tá? Assim que confirmar, libero seu pedido.",
-  APPROVED: "Prontinho, seu pagamento foi confirmado. ❤️",
-  EXPIRED: "Esse código PIX expirou. Se ainda quiser, posso gerar outro pra você.",
-  CANCELLED: "Esse PIX foi cancelado. Se quiser, posso gerar outro.",
-  REJECTED: "Esse pagamento não foi aprovado pelo banco. Se quiser, posso gerar um novo PIX.",
-  REFUNDED: "Esse pagamento foi reembolsado.",
-  ERROR: "Deixa eu conferir esse pagamento com a equipe e já te retorno, tá?",
+  PENDING: "ainda não caiu aqui não, viu? assim que cair eu te mando na hora",
+  APPROVED: "caiu aqui, prontinho!",
+  EXPIRED: "esse pix venceu, mas se ainda quiser eu faço outro rapidinho",
+  CANCELLED: "esse pix foi cancelado. se quiser eu faço outro",
+  REJECTED: "o banco não aprovou esse pagamento. se quiser eu faço um pix novo",
+  REFUNDED: "esse pagamento foi devolvido",
+  ERROR: "deixa eu ver esse pagamento com a equipe e já te falo, tá?",
 };
 
 async function logEvent(row: Record<string, unknown>) {

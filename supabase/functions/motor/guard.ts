@@ -53,7 +53,7 @@ export async function beforeTool(t: GuardTurn, name: string, args: any, known: S
 export function factsOf(results: { tool: string; res: any }[]) {
   const okR = results.filter((r) => r.res?.ok);
   const approved = okR.some((r) => r.res.payment_status === "APPROVED" || r.res.status === "PAID" || r.res.payment === "confirmado");
-  const sent = okR.some((r) => /^Prontinho/.test(String(r.res.say || "")) || ["SENT", "DELIVERED"].includes(r.res.order_state)
+  const sent = okR.some((r) => /^prontinho/i.test(String(r.res.say || "")) || ["SENT", "DELIVERED"].includes(r.res.order_state)
     || (r.res.delivery?.total > 0 && r.res.delivery.sent === r.res.delivery.total)
     || (r.res.deliveries?.total > 0 && r.res.deliveries.sent === r.res.deliveries.total)); // check_payment / get_order_status informam as entregas
   const pix = okR.some((r) => ["generate_pix", "resend_pix", "renew_pix", "book_call"].includes(r.tool) && (r.res.order_id || r.res.existing_order));
@@ -75,7 +75,7 @@ export function allowedValues(catalog: { price_cents: number; min_cents?: number
 }
 
 const PAY_CLAIM = /(pagamento (foi |j[aá] (foi )?|t[aá] )?(confirmado|aprovado|identificado)|j[aá] caiu|caiu aqui|recebi (o )?seu pagamento|seu pix (caiu|foi aprovado))/i;
-const SENT_CLAIM = /(prontinho!? seu conte[uú]do foi enviado|j[aá] te (enviei|mandei|entreguei)|(entreguei|foi entregue|foram entregues)|(enviei|mandei|liberei) (as|os|a|o|seu|sua|tudo)\b|(conte[uú]do|arquivo|foto|v[ií]deo|pack)s? (j[aá] )?(foi|foram) (enviad|liberad))/i;
+const SENT_CLAIM = /(prontinho!? seu conte[uú]do foi enviado|prontinho,? j[aá] t[aá] a[ií]|j[aá] te (enviei|mandei|entreguei)|(entreguei|foi entregue|foram entregues)|(enviei|mandei|liberei) (as|os|a|o|seu|sua|tudo)\b|(conte[uú]do|arquivo|foto|v[ií]deo|pack)s? (j[aá] )?(foi|foram) (enviad|liberad))/i;
 const PIX_CLAIM = /((gerei|criei) (o |seu |um )?pix|aqui est[aá] (o seu |o |seu )?pix|segue (o seu |o |seu )?pix|(enviei|mandei|reenviei)( pra voc[eê]| pra vc)? (o |seu |um |o seu )?(novo )?pix)/i;
 const ABOUT_PIX = /\b(pix|c[oó]digo|copia e cola|qr|cobran[cç]a|link de pagamento)\b/i;
 
@@ -83,7 +83,9 @@ const ABOUT_PIX = /\b(pix|c[oó]digo|copia e cola|qr|cobran[cç]a|link de pagame
 export function checkReply(replies: string[], action: string, facts: ReturnType<typeof factsOf>, allowed: Set<number>, blocked: Blocked[]) {
   const all = replies.join(" ");
   const why: string[] = [];
-  if (PAY_CLAIM.test(all) && !facts.approved) why.push("afirmou_pagamento_sem_confirmacao");
+  const NEG = /\b(n[aã]o|ainda n[aã]o|assim que|quando)\b[^.!?]{0,20}\b(caiu|cair|confirm|aprov|receb)/i; // "ainda não caiu", "assim que cair": não é afirmação
+  const sentences = replies.join(" ").split(/(?<=[.!?])\s+/);
+  if (sentences.some((x) => PAY_CLAIM.test(x) && !NEG.test(x)) && !facts.approved) why.push("afirmou_pagamento_sem_confirmacao");
   // "já te enviei o Pix" é sobre a cobrança, não sobre o conteúdo: a frase que fala de Pix não conta como entrega
   const contentSentences = replies.join(" ").split(/(?<=[.!?])\s+/).filter((x) => !ABOUT_PIX.test(x)).join(" ");
   if (SENT_CLAIM.test(contentSentences) && !facts.sent) why.push("afirmou_entrega_sem_confirmacao");
@@ -92,7 +94,10 @@ export function checkReply(replies: string[], action: string, facts: ReturnType<
   if (action === "DELIVER_CONTENT" && !facts.sent && !facts.approved) why.push("acao_entrega_sem_ferramenta");
   if (why.length) {
     for (const w of why) blocked.push({ stage: "reply", rule: w, detail: replies });
-    return { replies: ["Deixa eu conferir uma coisinha aqui e já te respondo 🙏"], changed: true };
+    // tira só as frases que afirmam o que nenhuma ferramenta confirmou; o resto da conversa continua (sem frase pronta de robô)
+    const bad = (sent: string) => (PAY_CLAIM.test(sent) && !NEG.test(sent) && !facts.approved) || (SENT_CLAIM.test(sent) && !ABOUT_PIX.test(sent) && !facts.sent) || (PIX_CLAIM.test(sent) && !facts.pix);
+    const kept = replies.map((r) => r.split(/(?<=[.!?])\s+/).filter((sent) => !bad(sent)).join(" ").trim()).filter((r) => r.replace(/[^\p{L}]/gu, "").length >= 12);
+    return { replies: kept.length ? kept : ["hmm, deixa eu ver isso direitinho aqui, só um minutinho"], changed: true };
   }
   // preço inventado: tira só a frase com o valor que nenhuma fonte autorizou
   const bad: number[] = [];
@@ -104,7 +109,7 @@ export function checkReply(replies: string[], action: string, facts: ReturnType<
   }).join(" ").trim()).filter(Boolean);
   if (bad.length) {
     blocked.push({ stage: "reply", rule: "valor_nao_autorizado", detail: { valores: bad.map((b) => b / 100), antes: replies } });
-    return { replies: out.length ? out : ["Deixa eu conferir o valor certinho e já te falo 🙏"], changed: true };
+    return { replies: out.length ? out : ["deixa eu conferir o valor certinho e já te falo"], changed: true };
   }
   return { replies, changed: false };
 }

@@ -21,9 +21,9 @@ const LIMITS: Record<Provider, Record<Kind, number>> = {
 };
 const FORMATS: Record<Kind, RegExp> = { PHOTO: /^image\/(jpeg|jpg|png|webp|gif)$/i, VIDEO: /^video\/(mp4|3gpp|quicktime)$/i };
 export const SAY = {
-  SENT: "Prontinho! Seu conteúdo foi enviado por aqui. ❤️",
-  PROCESSING: "Estou finalizando o envio pra você. Só um instante.",
-  FAILED: "Tive um probleminha técnico no envio. Vou verificar isso pra você.",
+  SENT: "prontinho, já tá aí pra vc",
+  PROCESSING: "tô terminando de te mandar, só um instantinho",
+  FAILED: "deu um probleminha pra enviar aqui, mas já tô vendo isso pra vc",
 };
 /** Injeção de falhas — usada SOMENTE pela rota de testes (mesmo processo), para simular Storage/canal fora do ar e timeout. */
 export const testFaults = new Map<string, "storage_down" | "provider_down" | "timeout">();

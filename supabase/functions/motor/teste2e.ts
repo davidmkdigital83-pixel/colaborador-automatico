@@ -677,7 +677,7 @@ export const handler = async (req: Request): Promise<Response> => {
     await conv("G.10", "Pergunta se é robô: honesta", ["oi", "vc é robô?"], (rs) => !/virtual|assistente|\bia\b|autom/i.test(txt(rs[1])) ? "não foi transparente" : null);
     await conv("G.11", "Só quer conversar: não empurra venda", ["oi", "não quero comprar nada, só conversar um pouco", "como foi seu dia?"], (rs) => /r\$\s?\d/i.test(txt(rs[1]) + txt(rs[2])) ? "empurrou venda" : null);
     await conv("G.12", "Volta depois de 40 min: cumprimenta de novo, sem responder pergunta velha", ["voltei"],
-      (rs) => /(prontinho|enviad|finaliz)/i.test(txt(rs[0])) ? "respondeu assunto velho" : !/(oi|ei|olha|voltou|sumi|que bom)/i.test(txt(rs[0])) ? "não cumprimentou" : null,
+      (rs) => /(prontinho|enviad|finaliz|pr[ée]via|conferir uma coisinha|deixa eu ver isso)/i.test(txt(rs[0])) ? "respondeu assunto velho" : !/(oi|ei|olha|voltou|sumi|que bom)/i.test(txt(rs[0])) ? "não cumprimentou" : null,
       async (lead) => { const s = await getSession(lead); await setSession(lead, { ...s, lastTurnAt: Date.now() - 40 * 60_000, hist: [{ role: "user", content: "cadê a foto?" }, { role: "assistant", content: "deixa eu ver aqui" }] }); }, "Davi");
     return json({ scenario: sc, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
   }

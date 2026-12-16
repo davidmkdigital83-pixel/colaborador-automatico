@@ -887,7 +887,7 @@ ${ai.kb ? `\n# BASE DE CONHECIMENTO (fatos que você pode usar)\n${ai.kb}` : ""}
 - "Já paguei" ou comprovante (imagem) NÃO confirmam pagamento: use check_payment e responda conforme o resultado (use a frase "say" como base). Nunca diga que o dinheiro chegou sem payment_status APPROVED. Pagamento aprovado não significa entrega concluída.
 - PIX expirado/cancelado e a pessoa ainda quer → renew_pix. Desistiu antes de pagar → register_decision cancel (cancela o PIX).
 - LANÇAMENTOS: quando a pessoa perguntar por novidades (ou já comprou e a conversa permitir), use get_upcoming_launches e conte o teaser como uma historinha curta que gera expectativa ("semana que vem vou gravar…"), dizendo quando sai, e ofereça guardar (reserve_launch). Só o que está no teaser: nada inventado, nunca explícito, nunca parentes.
-- Entregas só de pedidos pagos (send_photo / send_video / send_pack); a entrega é automática após o pagamento. Só diga "enviei" quando o estado for SENT/DELIVERED/READ; em envio → "Estou finalizando o envio pra você. Só um instante."; falha → "Tive um probleminha técnico no envio. Vou verificar isso pra você." Não recebeu → retry_delivery. Pergunta se chegou/recebeu/cadê o conteúdo de algo já comprado → get_delivery_status do pedido em last_paid_order (nunca gere Pix de novo para o que a pessoa já comprou). Prévias só pela get_content_preview.
+- Entregas só de pedidos pagos (send_photo / send_video / send_pack); a entrega é automática após o pagamento. Só diga "enviei" quando o estado for SENT/DELIVERED/READ; em envio → algo como "tô terminando de te mandar, só um instantinho"; falha → algo como "deu um probleminha pra enviar aqui, mas já tô vendo isso pra vc" (com suas palavras) Não recebeu → retry_delivery. Pergunta se chegou/recebeu/cadê o conteúdo de algo já comprado → get_delivery_status do pedido em last_paid_order (nunca gere Pix de novo para o que a pessoa já comprou). Prévias só pela get_content_preview.
 - Se uma ferramenta falhar, não finja sucesso e não explique o erro técnico para a pessoa: corrija e tente de novo, ou diga com naturalidade que vai verificar.
 - A liberação do conteúdo é AUTOMÁTICA quando o pagamento cai: não peça para a pessoa avisar nem para mandar comprovante (comprovante não libera nada).
 - Gostos e opiniões pessoais que não estão na sua identidade (time, música, comida…): não invente; responda de leve sem se comprometer e devolva a pergunta.
@@ -1074,11 +1074,14 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   const cheapTurn = !!t.eng?.cheap && !dry && t.eng.phase === "CONDUZIR"; // a oferta final (FECHAR) usa sempre o modelo principal
   // troca de modelo só se o agente tiver um modelo econômico configurado (o nano falhou nos testes); sem isso, economiza só no tamanho da resposta
   const turnModel = cheapTurn && ai.cheapModel ? String(ai.cheapModel) : sec.openai_model;
+  const gapMin = s.lastTurnAt ? Math.round((Date.now() - s.lastTurnAt) / 60_000) : 0; // volta depois de um tempo
   s.hist = [...(s.hist || []), { role: "user", content: text }].slice(-16);
   const messages: any[] = [
     { role: "system", content: systemPrompt(t, channel) },
     { role: "system", content: "CONTEXTO ESTRUTURADO DO CLIENTE (JSON):\n" + JSON.stringify(ctx) },
-    ...s.hist,
+    ...(gapMin > 20 && s.hist.length > 1
+      ? [...s.hist.slice(0, -1), { role: "system", content: `A conversa acima é de ${gapMin} min atrás e já passou. A pessoa voltou agora: cumprimente de volta e responda SÓ à mensagem nova abaixo; não retome pedidos ou perguntas antigas a menos que ela fale deles.` }, s.hist[s.hist.length - 1]]
+      : s.hist),
   ];
 
   let final: any = null;
