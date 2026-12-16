@@ -751,7 +751,9 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const durs = args.duration_min ? cfg.options.filter((o) => o.min === Math.round(Number(args.duration_min))) : cfg.options;
       // horário que a pessoa pediu: do argumento ou, se o modelo não passou, da própria mensagem dela ("amanhã às 20h")
       const said = /\b\d{1,2}\s*(h|:)\s*\d{0,2}/i.test(t.userText || "") ? String(t.userText) : "";
-      const wantedTxt = String(args.wanted || said || "");
+      const hasDay = (x: string) => /\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}|hoje|amanh|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo/i.test(x);
+      let wantedTxt = String(args.wanted || said || "");
+      if (wantedTxt && !hasDay(wantedTxt) && args.day) wantedTxt = `${args.day} ${wantedTxt}`; // modelo mandou o dia e a hora separados
       const wanted = wantedTxt ? parseStart(wantedTxt, cfg) : null;
       const from = args.day ? parseStart(`${args.day} 00:00`, cfg) : wanted ? new Date(wanted.getTime() - (local(wanted, cfg).min) * 60_000) : null;
       const dur = (durs[0] || cfg.options[0]).min;
@@ -763,6 +765,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       for (const d of slots) { if (prev && d.getTime() - prev.getTime() === cfg.step * 60_000 && whenLabel(d, cfg).replace(/ às .*/, "") === whenLabel(prev, cfg).replace(/ às .*/, "")) { prev = d; continue; } if (open) close(prev!); open = d; prev = d; }
       if (open) close(prev!);
       const wantedFree = wanted ? slots.some((d) => d.getTime() === wanted.getTime()) : undefined;
+      t.s.callDay = wanted ? fmt(wanted).slice(0, 10) : from ? fmt(from).slice(0, 10) : t.s.callDay; // dia em conversa (para o book_call sem dia)
       return { ok: true, now: nowLabel(cfg), options: cfg.options.map((o) => ({ duration_min: o.min, price: brl(o.price) })), hours: `das ${cfg.start} às ${cfg.end}`, duration_checked: dur,
         wanted: wanted ? { start: fmt(wanted), label: whenLabel(wanted, cfg), free: wantedFree } : undefined,
         free_ranges: Object.fromEntries(byDay), example_starts: (wanted ? [...slots].sort((a, b) => Math.abs(a.getTime() - wanted.getTime()) - Math.abs(b.getTime() - wanted.getTime())) : slots).slice(0, 3).map((d) => ({ start: fmt(d), label: whenLabel(d, cfg) })),
@@ -773,7 +776,9 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const cfg = callCfg(t.ai);
       if (!cfg) return { ok: false, error: "chamadas_desligadas" };
       const dur = Math.round(Number(args.duration_min));
-      const start = parseStart(String(args.start || ""), cfg);
+      let startTxt = String(args.start || "");
+      if (!/\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}|hoje|amanh|segunda|ter[cç]a|quarta|quinta|sexta|s[aá]bado|domingo/i.test(startTxt) && t.s.callDay) startTxt = `${t.s.callDay} ${startTxt}`;
+      const start = parseStart(startTxt, cfg);
       if (!start) return { ok: false, error: "horario_invalido", hint: "use get_call_options e passe o start no formato YYYY-MM-DD HH:MM" };
       if (t.dry) { t.s.dryCharge = { call: { dur, start: start.toISOString() } }; return { ok: true, simulated: true, when: whenLabel(start, cfg) }; }
       const h = await holdCall(ws, t.bot.agent_id || "", t.lead.id, cfg, dur, start);
