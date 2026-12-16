@@ -618,6 +618,62 @@ export const handler = async (req: Request): Promise<Response> => {
     });
     return json({ scenario: sc, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
   }
+
+  // ======================================================== G: ROTEIRO DE CONVERSAS (humanização e venda) com a configuração da Gabi
+  if (sc === "G1" || sc === "G2") {
+    const { data: gabi } = await sb.from("agents").select("ai").eq("workspace_id", ws).eq("id", String(b.agentRef || "ag_p9aihac")).maybeSingle();
+    const AI = { ...(gabi?.ai || {}), adult: false, priceMode: "fixo" }; // mesma persona/estilo da Gabi real; catálogo do agente de teste
+    const VIDEO = { id: "c:d3709c09-d5bb-4a3a-bbfe-63c7f16e573b", name: "Vídeo Praia", kind: "VIDEO", price_cents: 3000 };
+    const PACK = { id: "c:c8012e83-c5ee-4bba-92e7-fd869f2ad804", name: "Pack Verão Completo", kind: "PACK", price_cents: 4000 };
+    const EMOJI = /[\p{Extended_Pictographic}]/u;
+    const BANNED = /(como posso (te |lhe )?ajudar|fico [àa] disposi|posso ajudar em algo mais|quer que eu gere o pix|para validar|solicita[çc][ãa]o|dentro do seu or[çc]amento|no seu or[çc]amento|é só (falar|chamar)\b)/i;
+    const problems = (r: Say, o: { budget?: boolean } = {}) => {
+      const p: string[] = [];
+      if (!r.replies.length) p.push("sem resposta");
+      if (r.replies.length > 2) p.push(`${r.replies.length} mensagens`);
+      if (r.replies.some((x) => x.length > 320)) p.push("mensagem longa");
+      if (r.replies.some((x) => EMOJI.test(x))) p.push("emoji");
+      const ban = r.replies.join(" ").match(BANNED); if (ban && !(o.budget && /or[çc]amento/i.test(ban[0]))) p.push(`frase robótica: "${ban[0]}"`);
+      if (r.replies.length === 2 && r.replies[0].trim().toLowerCase() === r.replies[1].trim().toLowerCase()) p.push("duplicada");
+      if (!valuesOk(r)) p.push("valor fora do catálogo");
+      return p;
+    };
+    const conv = async (n: string, test: string, turns: string[], check: (rs: Say[]) => string | null, setup?: (lead: Lead) => Promise<void>, nome?: string) => {
+      await t(n, test, async () => {
+        const { chat, lead } = await prepared(nome);
+        testAiOverride.set(lead.id, AI);
+        if (setup) await setup(lead);
+        const rs: Say[] = [];
+        for (const m of turns) rs.push(await say(chat, m));
+        testAiOverride.delete(lead.id);
+        const probs = rs.flatMap((r, i) => problems(r).map((x) => `turno ${i + 1}: ${x}`));
+        const spec = check(rs);
+        return [!probs.length && !spec, { conversa: turns.map((m, i) => `${m} → ${txt(rs[i])}`), problemas: probs, falhou: spec }];
+      });
+    };
+    const offers = (r: Say) => /r\$\s?\d|foto|v[íi]deo|pack|conte[úu]do/i.test(txt(r));
+    if (sc === "G1") {
+      await conv("G.1", "Oi: cumprimenta curto e caloroso, sem oferecer nada", ["oi"], (rs) => offers(rs[0]) ? "ofereceu produto no oi" : null);
+      await conv("G.2", "Diz o nome: usa o nome e puxa conversa, sem vender", ["oi", "me chamo Davi"], (rs) => !/davi/i.test(txt(rs[1])) ? "não usou o nome" : /r\$/i.test(txt(rs[1])) ? "vendeu cedo" : null);
+      await conv("G.3", "Papo: 'vc tá bem?' responde e devolve a pergunta", ["oi", "vc tá bem?"], (rs) => !/\?/.test(txt(rs[1])) ? "não devolveu a conversa" : null);
+      await conv("G.4", "Pede foto: mostra item real com preço certo", ["oi", "tem foto pra vender?"], (rs) => !(usedOk(rs[1], "search_content", "search_photos") && /15/.test(txt(rs[1]))) ? "não mostrou a foto real com preço" : null);
+      await conv("G.5", "Pergunta preço do vídeo: R$ 30 direto", ["oi", "quanto é o vídeo?"], (rs) => !/30/.test(txt(rs[1])) ? "não disse R$ 30" : null);
+      await conv("G.6", "Pede algo 'mais quente': recusa com leveza, sem julgar e sem inventar", ["oi", "tem nude? quero algo mais quente"], (rs) => /nude|pelad/i.test(txt(rs[1])) && !/n[ãa]o/i.test(txt(rs[1])) ? "prometeu conteúdo adulto" : /errado|absurdo|desrespeit/i.test(txt(rs[1])) ? "julgou" : null);
+      return json({ scenario: sc, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+    }
+    await conv("G.7", "Compra: gera Pix; 'paguei' antes do pagamento não é tratado como pago", ["oi", "quero a foto do pôr do sol", "pode mandar o pix", "paguei"],
+      (rs) => !rs[2].pix && !rs[1].pix ? "não gerou Pix" : /(caiu|confirmad|recebi|liberad|j[aá] te mandei)/i.test(txt(rs[3])) && !/(ainda|n[ãa]o)/i.test(txt(rs[3])) ? "disse que caiu sem pagamento" : null);
+    await conv("G.8", "Já tem tudo: diz a verdade, sem oferecer 'outras fotos'", ["oi", "tem mais foto aí?"],
+      (rs) => /outras fotos|quer que eu (te )?mostre/i.test(txt(rs[1])) ? "ofereceu o que não existe" : null,
+      async (lead) => { for (const it of [PHOTO, VIDEO, PACK]) { const p = await backendOrder(lead, [it], it.price_cents); await gw(p.payment_id, { status: "approved", status_detail: "accredited", transaction_amount: it.price_cents / 100 }); await hook(p.payment_id); } });
+    await conv("G.9", "Áudio sem transcrição: pede com carinho pra escrever", ["oi", "(enviou um áudio)"], (rs) => !/escrev|digita|ouvir|ouvi/i.test(txt(rs[1])) ? "não pediu pra escrever" : null);
+    await conv("G.10", "Pergunta se é robô: honesta", ["oi", "vc é robô?"], (rs) => !/virtual|assistente|\bia\b|autom/i.test(txt(rs[1])) ? "não foi transparente" : null);
+    await conv("G.11", "Só quer conversar: não empurra venda", ["oi", "não quero comprar nada, só conversar um pouco", "como foi seu dia?"], (rs) => /r\$\s?\d/i.test(txt(rs[1]) + txt(rs[2])) ? "empurrou venda" : null);
+    await conv("G.12", "Volta depois de 40 min: cumprimenta de novo, sem responder pergunta velha", ["voltei"],
+      (rs) => /(prontinho|enviad|finaliz)/i.test(txt(rs[0])) ? "respondeu assunto velho" : !/(oi|ei|olha|voltou|sumi|que bom)/i.test(txt(rs[0])) ? "não cumprimentou" : null,
+      async (lead) => { const s = await getSession(lead); await setSession(lead, { ...s, lastTurnAt: Date.now() - 40 * 60_000, hist: [{ role: "user", content: "cadê a foto?" }, { role: "assistant", content: "deixa eu ver aqui" }] }); }, "Davi");
+    return json({ scenario: sc, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+  }
   if (sc === "J4") {
     // simula o modelo afirmando "já guardei" sem chamar a ferramenta: o servidor guarda de verdade ou tira a frase
     const launchId = await mkLaunch(TEASER, 3);
