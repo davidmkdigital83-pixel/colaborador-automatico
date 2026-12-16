@@ -7,6 +7,7 @@
 //   op=ack    { results:[{id, ok, error}] }           → confirma o envio
 import { sb, json, CORS, getBot, upsertLead, onStart, inbound, logMsg, Bot } from "./engine.ts";
 import { onExtAck, onMessageAck } from "./delivery.ts";
+import { transcribe } from "./audio.ts";
 
 async function claim(bot: Bot) {
   // ficou preso em "enviando" há mais de 3 minutos (navegador fechado no meio):
@@ -52,13 +53,25 @@ export const handler = async (req: Request): Promise<Response> => {
         return json({ ok: true, agent: bot.agent_id });
       }
       case "msg": {
-        const from = String(b.from || ""); const text = String(b.text || "").slice(0, 4000);
+        const from = String(b.from || ""); let text = String(b.text || "").slice(0, 4000);
         if (!from || from.endsWith("@g.us") || from.endsWith("@broadcast") || from.endsWith("@newsletter")) return json({ ok: true, out: [] });
         const { data: known } = await sb.from("leads").select("id").eq("workspace_id", bot.workspace_id).eq("bot_id", bot.id).eq("chat_id", from).maybeSingle();
         const kw = String(b.keyword || "").trim().toLowerCase();
-        if (!known && kw && !text.toLowerCase().includes(kw)) return json({ ok: true, ignored: true, out: [] });
+        // quem entra: palavra de início (se configurada) ou, sem ela, todo contato NOVO — anúncio sempre entra;
+        // contato salvo na agenda ou conversa antiga (amigos, clientes de antes) não é atendido pelo bot
+        if (!known && !b.fromAd) {
+          if (kw && !text.toLowerCase().includes(kw)) return json({ ok: true, ignored: "sem_palavra", out: [] });
+          if (!kw && b.onlyNew !== false && (b.isContact || b.hasHistory)) return json({ ok: true, ignored: b.isContact ? "contato_salvo" : "conversa_antiga", out: [] });
+        }
+        // áudio: transcreve para a IA entender (sem transcrição, segue o aviso "(enviou um áudio)")
+        if (b.audio && (b.type === "ptt" || b.type === "audio")) {
+          const said = await transcribe(bot.workspace_id, String(b.audio)).catch(() => null);
+          if (said) text = `(áudio) ${said}`.slice(0, 4000);
+        } else if ((b.type === "ptt" || b.type === "audio") && Number(b.audioSecs || 0) > 180) text = "(enviou um áudio longo, de mais de 3 minutos)";
         const ref = (text.match(/trk_[a-z0-9]+/i) || [])[0];
         const lead = await upsertLead(bot, from, String(b.name || "") || from.replace(/@.*/, ""), undefined, ref);
+        if (!known && b.fromAd) await sb.from("leads").update({ source: "anuncio" }).eq("workspace_id", bot.workspace_id).eq("id", lead.id).in("source", ["organic", "direto", ""]).then(() => {}, () => {});
+        if (!known && b.fromAd) (lead as any).source = "anuncio";
         const extId = b.msgId ? `wa:${String(b.msgId).slice(0, 120)}` : null;
         if (!known) { if (await logMsg(lead, "lead", text || "(início)", extId, b.type || "text") !== "dup") await onStart(bot, lead, text); }
         else if (text) await inbound(bot, lead, text, extId, b.type || "text");

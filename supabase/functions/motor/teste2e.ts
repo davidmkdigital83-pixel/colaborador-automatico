@@ -14,6 +14,8 @@ import { buildLadder, nextStep } from "./ladder.ts";
 import { updateEngagement } from "./engagement.ts";
 import { launchOutreach } from "./launches.ts";
 import { callCfg, holdCall, parseStart, slotProblem, freeSlots, callsTick } from "./calls.ts";
+import { transcribe } from "./audio.ts";
+import { secrets } from "./engine.ts";
 import { testToolFaults, testOpenAIFail, TOOL_SPECS, testAiOverride } from "./brain.ts";
 
 const AGENT = "ag_teste_gabi";
@@ -580,6 +582,41 @@ export const handler = async (req: Request): Promise<Response> => {
     testAiOverride.delete(lead.id);
     await sb.from("video_calls").update({ status: "cancelada" }).eq("agent_id", AGENT).in("status", ["aguardando_pagamento", "confirmada"]);
     return json({ scenario: sc, chat, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
+  }
+
+  // ======================================================== W: ENTRADA DE LEADS (anúncio / contato novo) e ÁUDIO
+  if (sc === "W1") {
+    const msg = async (chat: string, extra: Record<string, unknown>, text = "oi") => ext({ op: "msg", from: chat, name: "Cliente Teste", text, msgId: crypto.randomUUID(), type: "text", onlyNew: true, ...extra });
+    const leadMade = async (chat: string) => !!(await leadOf(chat));
+    await t("W.1", "Sem palavra de início: contato novo é atendido", async () => { const c = newChat(); const r = await msg(c, {}); return [await leadMade(c) && !r.ignored, r.ignored || "atendido"]; });
+    await t("W.2", "Contato salvo na agenda não é atendido pelo bot", async () => { const c = newChat(); const r = await msg(c, { isContact: true }); return [!(await leadMade(c)) && r.ignored === "contato_salvo", r.ignored]; });
+    await t("W.3", "Conversa antiga (já falava com o número) não é atendida pelo bot", async () => { const c = newChat(); const r = await msg(c, { hasHistory: true }); return [!(await leadMade(c)) && r.ignored === "conversa_antiga", r.ignored]; });
+    await t("W.4", "Veio de anúncio: sempre atendido (mesmo salvo) e marcado como origem anúncio", async () => {
+      const c = newChat(); const r = await msg(c, { isContact: true, hasHistory: true, fromAd: true, adTitle: "Anúncio teste" });
+      const l = await leadOf(c); return [!!l && !r.ignored && l.source === "anuncio", { atendido: !!l, origem: l?.source }];
+    });
+    await t("W.5", "Com 'atender só novos' desligado: contato salvo também é atendido", async () => { const c = newChat(); const r = await ext({ op: "msg", from: c, name: "X", text: "oi", msgId: crypto.randomUUID(), type: "text", onlyNew: false, isContact: true }); return [await leadMade(c) && !r.ignored, r.ignored || "atendido"]; });
+    // áudio: gera uma fala de verdade (TTS) e passa pela mesma entrada que o WhatsApp usa
+    const sec = await secrets(ws);
+    const tts = await fetch("https://api.openai.com/v1/audio/speech", { method: "POST", headers: { Authorization: `Bearer ${sec.openai_key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "gpt-4o-mini-tts", voice: "alloy", input: "Oi, tudo bem? Quanto custa a chamada de vídeo de quinze minutos?", response_format: "opus" }) });
+    const buf = tts.ok ? new Uint8Array(await tts.arrayBuffer()) : null;
+    let b64 = ""; if (buf) { let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000)); b64 = btoa(bin); }
+    const dataUrl = buf ? `data:audio/ogg; codecs=opus;base64,${b64}` : "";
+    await t("W.6", "Áudio é transcrito em português", async () => { const txt = dataUrl ? await transcribe(ws, dataUrl) : null; return [!!txt && /chamada/i.test(txt) && /v[íi]deo/i.test(txt), { tts: tts.status, bytes: buf?.length, transcricao: txt }]; });
+    await t("W.7", "Áudio pela entrada real: vira texto '(áudio) …' e a IA responde ao conteúdo", async () => {
+      const { chat, lead } = await prepared("Ana");
+      testAiOverride.set(lead.id, { calls: { enabled: true, start: "14:00", end: "23:30", options: [{ min: 15, price: 4000 }, { min: 30, price: 7000 }] } });
+      const since = await maxOut(chat);
+      await ext({ op: "msg", from: chat, name: "Ana", text: "(enviou um áudio)", msgId: crypto.randomUUID(), type: "ptt", audio: dataUrl, audioSecs: 4, onlyNew: true });
+      const { data: rows } = await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", chat).gt("id", since).order("id");
+      const replies = (rows || []).map((r) => String(r.payload?.text || "")).filter(Boolean);
+      const { data: lm } = await sb.from("messages").select("text").eq("workspace_id", ws).eq("author", "lead").order("created_at", { ascending: false }).limit(5);
+      const logged = (lm || []).map((m) => m.text).find((x) => /^\(áudio\)/.test(x || ""));
+      testAiOverride.delete(lead.id);
+      return [!!logged && /40/.test(replies.join(" ")), { registrado: logged, respostas: replies }];
+    });
+    return json({ scenario: sc, passed: out.filter((x) => x.pass).length, total: out.length, results: out });
   }
   if (sc === "J4") {
     // simula o modelo afirmando "já guardei" sem chamar a ferramenta: o servidor guarda de verdade ou tira a frase

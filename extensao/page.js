@@ -48,7 +48,7 @@
         if (fromMe) { const vis = String(text || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\s]/g, ''); if (vis && !isMine(chat, text)) out('mine', { chat, text }); return; }
         if (!text) text = PLACEHOLDER[msg.type] || '';
         if (!text) return;
-        out('msg', { from: chat, name: msg.notifyName || msg.senderObj?.pushname || msg.senderObj?.name || '', text, type: msg.type, msgId: wid(msg.id) });
+        inbound(msg, chat, text).catch((e) => out('log', 'entrada: ' + e.message));
       } catch (e) { out('log', 'evento: ' + e.message); }
     });
     // confirmações do WhatsApp: 2 = entregue no aparelho, 3 = lido, 4 = reproduzido
@@ -60,6 +60,28 @@
     });
     hello();
     out('ready', {});
+  }
+
+  // Mensagem recebida: junta os sinais de entrada (veio de anúncio? contato salvo? conversa antiga?) e o áudio, se for o caso
+  async function inbound(msg, chat, text) {
+    const ad = msg.ctwaContext || msg.ctwaContextData || null; // clique em anúncio "enviar mensagem no WhatsApp"
+    const fromAd = !!(ad && (ad.sourceUrl || ad.sourceId || ad.title || ad.description));
+    let isContact = false, hasHistory = false;
+    try { isContact = !!(msg.senderObj?.isMyContact || msg.senderObj?.isAddressBookContact); } catch (e) {}
+    try {
+      const prev = await WPP.chat.getMessages(chat, { count: 20 });
+      const t0 = (msg.t || Date.now() / 1000) - 600; // mensagens de mais de 10 min antes desta = conversa antiga
+      hasHistory = (prev || []).some((m) => m && wid(m.id) !== wid(msg.id) && (m.t || 0) < t0 && !['e2e_notification', 'notification_template', 'gp2', 'call_log', 'protocol', 'ciphertext'].includes(m.type));
+    } catch (e) {}
+    let audio = null;
+    if ((msg.type === 'ptt' || msg.type === 'audio') && (msg.duration || 0) <= 180) {
+      try {
+        const blob = await WPP.chat.downloadMedia(msg.id);
+        if (blob && blob.size <= 3 * 1024 * 1024) audio = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = rej; fr.readAsDataURL(blob); });
+      } catch (e) { out('log', 'áudio: ' + e.message); }
+    }
+    out('msg', { from: chat, name: msg.notifyName || msg.senderObj?.pushname || msg.senderObj?.name || '', text, type: msg.type, msgId: wid(msg.id),
+      fromAd, adTitle: fromAd ? String(ad.title || ad.description || '').slice(0, 120) : '', isContact, hasHistory, audio, audioSecs: msg.duration || null });
   }
 
   // Envio em fila única: uma mensagem por vez, na ordem, com "digitando…" e ritmo de pessoa
