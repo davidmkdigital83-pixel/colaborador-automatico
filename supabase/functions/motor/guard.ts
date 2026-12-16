@@ -56,7 +56,7 @@ export function factsOf(results: { tool: string; res: any }[]) {
   const sent = okR.some((r) => /^Prontinho/.test(String(r.res.say || "")) || ["SENT", "DELIVERED"].includes(r.res.order_state)
     || (r.res.delivery?.total > 0 && r.res.delivery.sent === r.res.delivery.total)
     || (r.res.deliveries?.total > 0 && r.res.deliveries.sent === r.res.deliveries.total)); // check_payment / get_order_status informam as entregas
-  const pix = okR.some((r) => ["generate_pix", "resend_pix", "renew_pix"].includes(r.tool) && (r.res.order_id || r.res.existing_order));
+  const pix = okR.some((r) => ["generate_pix", "resend_pix", "renew_pix", "book_call"].includes(r.tool) && (r.res.order_id || r.res.existing_order));
   return { approved, sent, pix };
 }
 

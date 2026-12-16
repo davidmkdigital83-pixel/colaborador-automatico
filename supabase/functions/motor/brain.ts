@@ -1140,6 +1140,15 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   // "reservei o horário" de uma chamada de vídeo é verdade quando o book_call segurou o horário (ou já existe chamada da pessoa)
   const callHeld = did("book_call") || (/chamad|hor[aá]rio/i.test(replies.join(" ")) && !dry &&
     !!(await sb.from("video_calls").select("id").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).in("status", ["aguardando_pagamento", "confirmada"]).gt("ends_at", new Date().toISOString()).limit(1)).data?.length);
+  // chamada só está confirmada depois do pagamento: "ficou confirmado/tá marcado" antes disso sai da resposta
+  if (!dry && /\bconfirmad[ao]\b|\bt[aá] marcad[ao]|\bagendad[ao]\b/i.test(replies.join(" "))) {
+    const { data: vcs } = await sb.from("video_calls").select("status").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).in("status", ["aguardando_pagamento", "confirmada"]).gt("ends_at", new Date().toISOString());
+    if (vcs?.length && !vcs.some((v) => v.status === "confirmada")) {
+      const cleaned = replies.map((x) => x.split(/(?<=[.!?])\s+/).filter((sent) => !/\bconfirmad[ao]\b|\bt[aá] marcad[ao]|\bagendad[ao]\b/i.test(sent) || /\b(n[aã]o|ainda|assim que|quando)\b/i.test(sent)).join(" ").trim()).filter(Boolean);
+      replies = [...cleaned, "assim que o pix cair, fica confirmado"].slice(-2);
+      (t.blocked ||= []).push({ stage: "reply", rule: "chamada_confirmada_antes_do_pagamento" });
+    }
+  }
   if (!callHeld && /\b(j[aá] )?(guardei|reservei)\b|\bt[aá] (guardad|reservad)/i.test(replies.join(" ")) && !t.tools.some((x) => x.tool === "reserve_launch" && x.ok) && !dry) {
     // só reserva se a PESSOA pediu nesta mensagem; senão a frase sai (ninguém é inscrito sem querer)
     const asked = /\b(guard|reserv|quero|sim|bora|pode|me avisa|avisa)/i.test(text);
