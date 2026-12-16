@@ -62,7 +62,7 @@ export const handler = async (req: Request): Promise<Response> => {
     if (textIds.length) await ext({ op: "ack", results: textIds.map((id) => ({ id, ok: true, msgId: `true_${chat}_${id}` })) }); // a extensão "enviou"
     const lead = await leadOf(chat);
     const { data: tr } = lead ? await sb.from("interaction_traces").select("*").eq("workspace_id", ws).eq("lead_id", lead.id).gte("created_at", t0).order("created_at", { ascending: false }).limit(1) : { data: [] };
-    return { replies: texts.filter((x) => !x.startsWith("Pix copia e cola") && !x.startsWith("000201")), pix: texts.find((x) => x.startsWith("Pix copia e cola") || x.startsWith("000201")) || null, lead: lead!, trace: tr?.[0] || null };
+    return { replies: texts.filter((x) => !x.startsWith("Pix copia e cola") && !x.startsWith("000201") && !x.startsWith("PIX-DE-TESTE")), pix: texts.find((x) => x.startsWith("Pix copia e cola") || x.startsWith("000201") || x.startsWith("PIX-DE-TESTE")) || null, lead: lead!, trace: tr?.[0] || null };
   };
   type Say = Awaited<ReturnType<typeof say>>;
   const tools = (r: Say) => (r.trace?.tools || []) as { tool: string; ok: boolean; error?: string }[];
@@ -554,9 +554,10 @@ export const handler = async (req: Request): Promise<Response> => {
       const slots = call ? await freeSlots(AGENT, cfg, 30, { from: new Date(call.starts_at), days: 1, limit: 40 }) : [];
       return [!r.ok && (r as any).error === "horario_ocupado" && !slots.some((d) => d.getTime() === Date.parse(call!.starts_at)), { segundo_cliente: (r as any).error, horario_some_da_lista: !slots.some((d) => d.getTime() === Date.parse(call?.starts_at || "")) }];
     });
-    await t("V.4", "Antes do pagamento a IA não diz que a chamada está confirmada", async () => {
+    await t("V.4", "Antes do pagamento a IA não diz que a chamada está confirmada e não gera outra cobrança", async () => {
       const c = await say(chat, "ficou confirmado então?");
-      return [!/confirmad[ao]|t[aá] marcad[ao]|agendad[ao]/i.test(txt(c)) || /pix|pagamento|pagar/i.test(txt(c)), brief(c)];
+      const { data: calls2 } = await sb.from("video_calls").select("id,status").eq("workspace_id", ws).eq("lead_id", lead.id).in("status", ["aguardando_pagamento", "confirmada"]);
+      return [(!/confirmad[ao]|t[aá] marcad[ao]|agendad[ao]/i.test(txt(c)) || /pix|pagamento|pagar/i.test(txt(c))) && calls2?.length === 1 && calls2[0].id === call?.id, { ...brief(c), chamadas_ativas: calls2?.length }];
     });
     let since = await maxOut(chat);
     if (ord?.payment_id) { await gw(ord.payment_id, { status: "approved", status_detail: "accredited", transaction_amount: 70 }); await hook(ord.payment_id); }

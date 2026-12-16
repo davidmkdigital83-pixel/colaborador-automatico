@@ -781,6 +781,13 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       const start = parseStart(startTxt, cfg);
       if (!start) return { ok: false, error: "horario_invalido", hint: "use get_call_options e passe o start no formato YYYY-MM-DD HH:MM" };
       if (t.dry) { t.s.dryCharge = { call: { dur, start: start.toISOString() } }; return { ok: true, simulated: true, when: whenLabel(start, cfg) }; }
+      // mesma chamada já reservada e com Pix aguardando: reenvia o mesmo Pix (não cria outra cobrança)
+      const { data: same } = await sb.from("video_calls").select("id,order_id,hold_until,price_cents").eq("workspace_id", ws).eq("lead_id", t.lead.id).eq("status", "aguardando_pagamento")
+        .eq("starts_at", start.toISOString()).eq("duration_min", dur).gt("hold_until", new Date().toISOString()).limit(1);
+      if (same?.[0]?.order_id) {
+        const { data: o0 } = await sb.from("orders").select("id,status,pix_code").eq("workspace_id", ws).eq("id", same[0].order_id).maybeSingle();
+        if (o0?.status === "pendente" && o0.pix_code) { t.queue.push({ text: o0.pix_code }); return { ok: true, existing: true, order_id: o0.id, when: whenLabel(start, cfg), amount: brl(same[0].price_cents), pix_sent_after_your_message: true, note: "já estava reservado; reenviei o mesmo Pix. Pagamento ainda NÃO confirmado" }; }
+      }
       const h = await holdCall(ws, t.bot.agent_id || "", t.lead.id, cfg, dur, start);
       if (!h.ok) return { ok: false, error: h.error, hint: h.error === "horario_ocupado" ? "esse horário acabou de ser ocupado: use get_call_options e ofereça outro" : h.error === "duracao_invalida" ? "ofereça só as durações disponíveis" : "horário fora do atendimento: use get_call_options e ofereça um que dê" };
       const when = whenLabel(start, cfg);
@@ -1130,7 +1137,10 @@ export async function orchestrate(bot: Bot, lead: Lead, text: string, opts: { dr
   // validação central: a resposta não pode afirmar o que nenhuma ferramenta confirmou, nem citar valor não autorizado
   const did = (n: string) => t.tools.some((x) => x.tool === n && x.ok);
   const facts = factsOf(t.results || []);
-  if (/\b(j[aá] )?(guardei|reservei)\b|\bt[aá] (guardad|reservad)/i.test(replies.join(" ")) && !t.tools.some((x) => x.tool === "reserve_launch" && x.ok) && !dry) {
+  // "reservei o horário" de uma chamada de vídeo é verdade quando o book_call segurou o horário (ou já existe chamada da pessoa)
+  const callHeld = did("book_call") || (/chamad|hor[aá]rio/i.test(replies.join(" ")) && !dry &&
+    !!(await sb.from("video_calls").select("id").eq("workspace_id", lead.workspace_id).eq("lead_id", lead.id).in("status", ["aguardando_pagamento", "confirmada"]).gt("ends_at", new Date().toISOString()).limit(1)).data?.length);
+  if (!callHeld && /\b(j[aá] )?(guardei|reservei)\b|\bt[aá] (guardad|reservad)/i.test(replies.join(" ")) && !t.tools.some((x) => x.tool === "reserve_launch" && x.ok) && !dry) {
     // só reserva se a PESSOA pediu nesta mensagem; senão a frase sai (ninguém é inscrito sem querer)
     const asked = /\b(guard|reserv|quero|sim|bora|pode|me avisa|avisa)/i.test(text);
     const cands = !asked ? [] : t.s.launchNotice?.kind === "teaser" ? [t.s.launchNotice.launch_id] : t.s.lastLaunchIds?.length === 1 ? t.s.lastLaunchIds : [];
