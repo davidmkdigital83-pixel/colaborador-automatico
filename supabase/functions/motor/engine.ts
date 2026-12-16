@@ -381,7 +381,7 @@ export async function createPix(bot: Bot, lead: Lead, agent: any, products: any[
     ? [{ text: td.qr_code }]
     : [{ photoBase64: td.qr_code_base64, caption: resumo }, { text: "Pix copia e cola 👇" }, { text: td.qr_code }];
   if (opts.queue) opts.queue.push(...pixMsgs); else for (const m of pixMsgs) await send(bot, lead, m);
-  if (!opts.recovery) {
+  if (!opts.recovery && agent.mode !== "ia") { // IA tem a própria retomada (sem desconto automático do modelo de plano)
     const rc = agent.flow?.recuperacao;
     if (rc?.enabled !== false && rc?.steps?.length) {
       let t = Date.now() + (rc.window || 30) * MIN;

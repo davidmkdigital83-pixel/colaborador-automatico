@@ -210,7 +210,16 @@ export async function canRecover(ws: string, leadId: string): Promise<string | n
 }
 const fillName = (t: string, name?: string | null) => t.replace(/\{nome\}/g, name && !/^\d+$/.test(name) ? name.split(" ")[0] : "").replace(/\s+([,!?.])/g, "$1").replace(/\s{2,}/g, " ").trim();
 /** Texto da retomada (configurável). Sem pressão e sem inventar desconto. */
-export function recoveryText(rules: Rules, kind: "oferta" | "pagamento", item: string, name?: string | null) {
+export function recoveryText(rules: Rules, kind: "oferta" | "pagamento", item: string, name?: string | null, noEmoji = false) {
+  const it = item.charAt(0).toLowerCase() + item.slice(1);
+  if (noEmoji) {
+    const P = [`oii{, nome}, vi que o pix da ${it} ficou em aberto. se ainda quiser é só pagar que chega na hora, e se mudou de ideia tá tudo bem`,
+      `oii{, nome}! o pix da ${it} ainda tá aqui esperando, viu? se quiser é só pagar. se não der agora, sem problema`];
+    const O = [`oii{, nome}, lembrei de vc. a ${it} ainda tá aqui se quiser, viu?`, `oii{, nome}! passando só pra dizer que a ${it} ainda tá disponível pra vc`];
+    const pick = (a: string[]) => a[Math.floor(Math.random() * a.length)];
+    const txt = kind === "pagamento" ? pick(P) : rules.recoveryText ? rules.recoveryText.replace(/\{item\}/g, it) : pick(O);
+    return txt.replace(/\{, nome\}/g, name ? `, ${String(name).split(" ")[0]}` : "").replace(/\{nome\}/g, name ? String(name).split(" ")[0] : "");
+  }
   if (kind === "pagamento") return fillName(`Oii {nome}! Vi que o Pix do ${item} ficou em aberto. Se ainda quiser, é só pagar que libera na hora; se mudou de ideia, tudo bem 😊`, name);
   return fillName(rules.recoveryText ? rules.recoveryText.replace(/\{item\}/g, item) : `Oii {nome}! Passando só pra lembrar que o ${item} ainda tá disponível. Se quiser, é só me chamar 😉`, name);
 }

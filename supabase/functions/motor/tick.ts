@@ -6,6 +6,7 @@ import { sweepDeliveries } from "./delivery.ts";
 import { resumeInbox } from "./engine.ts";
 import { launchOutreach } from "./launches.ts";
 import { callsTick } from "./calls.ts";
+import { recall } from "./memory.ts";
 import { sb, json, getBot, getAgent, getSession, setSession, send, fill, brl, productButtons, createPix, tgCall, evo, waRaw, mediaUrls, toTelegramHtml, Lead, Bot } from "./engine.ts";
 
 const DAY = 86_400_000;
@@ -89,8 +90,9 @@ export async function runJob(j: any) {
     if (!rules.recovery) return;
     let item = "", offerId: string | null = null;
     if (p.kind === "pagamento") {
-      const { data: o } = await sb.from("orders").select("status,product_name").eq("workspace_id", ws).eq("id", p.orderId).maybeSingle();
+      const { data: o } = await sb.from("orders").select("status,product_name,items").eq("workspace_id", ws).eq("id", p.orderId).maybeSingle();
       if (o?.status !== "pendente") return;
+      if (o.items?.call_id) return; // chamada: o horário só fica segurado 30 min; lembrar depois prometeria um horário que já foi liberado
       item = o.product_name || "conteúdo";
     } else {
       const { data: of } = await sb.from("offers").select("*").eq("id", p.offerId).maybeSingle();
@@ -103,7 +105,9 @@ export async function runJob(j: any) {
       offerId = of.id;
       await sb.from("offers").update({ recovery_sent_at: new Date().toISOString() }).eq("id", of.id);
     }
-    await send(bot, lead, { text: recoveryText(rules, p.kind === "pagamento" ? "pagamento" : "oferta", item, lead.name) });
+    // nome só se a pessoa disse (o nome do perfil do WhatsApp pode ser apelido ou de outra pessoa)
+    const nome = (await recall(ws, lead.id).catch(() => null))?.values?.nome || null;
+    await send(bot, lead, { text: recoveryText(rules, p.kind === "pagamento" ? "pagamento" : "oferta", item, nome, !!agent?.ai?.noEmoji) });
     await event(ws, lead.id, offerId, "RETOMADA", "reminder", null, null, { tipo: p.kind, item });
   }
   if (j.kind === "apagar") {
