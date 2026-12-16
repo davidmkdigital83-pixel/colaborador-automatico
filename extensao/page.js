@@ -1,5 +1,8 @@
 // Roda dentro do WhatsApp Web (mundo da página). Usa a biblioteca aberta WA-JS (WPPConnect, Apache-2.0).
 (function () {
+  // uma única cópia por aba: se a extensão for recarregada sem recarregar a aba, a segunda cópia não entra
+  // (duas cópias ouviriam o mesmo pedido de envio e a mensagem sairia duplicada)
+  if (window.__colabPageLoaded) return; window.__colabPageLoaded = true;
   const TAG = '__colab_auto';
   const out = (type, data) => window.postMessage({ [TAG]: 1, dir: 'toExt', type, data }, '*');
   const wid = (x) => (x ? x._serialized || String(x) : '');

@@ -23,6 +23,12 @@ async function claim(bot: Bot) {
     await sb.from("deliveries").update({ state: "UNKNOWN", last_error: "sem_confirmacao_da_extensao" }).eq("id", did).eq("state", "ACCEPTED");
     await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: ob.chat_id, payload: { verify: { deliveryId: did, marker: ob.payload.caption || "" } } });
   }
+  // texto de conversa parado há mais de 10 min (navegador fechado) fica fora de contexto: não é enviado depois.
+  // Arquivos de entrega, Pix e convites continuam valendo.
+  const stale = new Date(Date.now() - 600_000).toISOString();
+  const { data: aged } = await sb.from("wa_outbox").select("id, payload").eq("bot_id", bot.id).eq("status", "pendente").lt("created_at", stale).limit(50);
+  const drop = (aged || []).filter((o) => !o.payload?.deliveryId && !o.payload?.inviteGroup && !o.payload?.removeFrom && !o.payload?.verify && !o.payload?.photoBase64 && !/^(00020|PIX-DE-TESTE)/.test(String(o.payload?.text || ""))).map((o) => o.id);
+  if (drop.length) await sb.from("wa_outbox").update({ status: "descartado", error: "fora_de_contexto: ficou mais de 10 min sem a extensão online" }).in("id", drop).eq("status", "pendente");
   const { data } = await sb.from("wa_outbox").select("id, chat_id, payload").eq("bot_id", bot.id).eq("status", "pendente").order("id").limit(20);
   const ids = (data || []).map((x) => x.id);
   if (!ids.length) return [];
