@@ -562,12 +562,19 @@ export const handler = async (req: Request): Promise<Response> => {
       return [(!/confirmad[ao]|t[aá] marcad[ao]|agendad[ao]/i.test(txt(c)) || /pix|pagamento|pagar/i.test(txt(c))) && calls2?.length === 1 && calls2[0].id === call?.id, { ...brief(c), chamadas_ativas: calls2?.length }];
     });
     let since = await maxOut(chat);
+    await sb.from("bots").update({ username: "0000000000099" }).eq("id", B.bot.id); // número "do dono" fictício para o aviso
+    const ownerSince = await maxOut("0000000000099@c.us");
     if (ord?.payment_id) { await gw(ord.payment_id, { status: "approved", status_detail: "accredited", transaction_amount: 70 }); await hook(ord.payment_id); }
     const { data: after } = call ? await sb.from("video_calls").select("*").eq("id", call.id).maybeSingle() : { data: null };
     const { data: msgs } = await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", chat).gt("id", since).order("id");
     const conf = (msgs || []).map((m) => String(m.payload?.text || "")).join(" | ");
     await t("V.5", "Pix aprovado (webhook): chamada confirmada, sala criada e cliente avisado com dia e hora", async () =>
       [after?.status === "confirmada" && !!after?.link && /marcada pra amanh[ãa] [àa]s 20:00/.test(conf) && !/acesso:|link de acesso chega/i.test(conf), { status: after?.status, link: after?.link, mensagens: conf }]);
+    await t("V.5b", "Dono recebe aviso no próprio WhatsApp com dia, hora, valor e sala", async () => {
+      const { data: ow } = await sb.from("wa_outbox").select("payload").eq("bot_id", B.bot.id).eq("chat_id", "0000000000099@c.us").gt("id", ownerSince);
+      const t0 = (ow || []).map((o) => String(o.payload?.text || "")).join(" | ");
+      return [/Chamada paga: 30 min, amanh[ãa] [àa]s 20:00 — R\$\s?70/.test(t0) && /meet\.jit\.si/.test(t0), { aviso: t0 }];
+    });
     await t("V.6", "Perto da hora: link enviado uma única vez", async () => {
       if (!after) return [false, "sem chamada"];
       const st = new Date(Date.now() + 5 * 60_000), en = new Date(st.getTime() + 30 * 60_000);

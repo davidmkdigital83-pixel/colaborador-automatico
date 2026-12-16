@@ -1,7 +1,7 @@
 // CHAMADAS DE VÍDEO — a IA vende e agenda; quem faz a chamada é a pessoa real, pelo link enviado na hora.
 // Configuração por agente (agents.ai.calls): dias, horário, durações/preços, link fixo opcional.
 // Horário reservado enquanto o Pix não é pago (hold); o banco impede dois horários sobrepostos (exclusion constraint).
-import { sb, send, logMsg, getBot, brl, Bot, Lead } from "./engine.ts";
+import { sb, send, logMsg, getBot, brl, notifyOwner, Bot, Lead } from "./engine.ts";
 import { stripEmoji } from "./identity.ts";
 
 export type CallOption = { min: number; price: number }; // price em centavos
@@ -152,6 +152,7 @@ export async function confirmCallForOrder(ws: string, order: any, bot: Bot | nul
   await send(bot, lead, { text: say(agent?.ai, `caiu aqui, obrigada! nossa chamada de ${call.duration_min} min tá marcada pra ${quando}. uns minutinhos antes eu te mando o link aqui`) });
   await sb.from("conversations").update({ attention: true }).eq("workspace_id", ws).eq("lead_id", lead.id);
   await logMsg(lead, "sistema", `Chamada de vídeo confirmada: ${call.duration_min} min, ${quando} (${brl(call.price_cents)}). Link: ${link}`);
+  await notifyOwner(bot, `📅 Chamada paga: ${call.duration_min} min, ${quando} — ${brl(call.price_cents)} (${lead.name || "cliente"}). Sala: ${link}`);
   return true;
 }
 
@@ -171,6 +172,7 @@ export async function callsTick(count: (k: string) => void) {
     await send(bot, lead as Lead, { text: c.link });
     await sb.from("conversations").update({ attention: true }).eq("workspace_id", c.workspace_id).eq("lead_id", c.lead_id);
     await logMsg(lead as Lead, "sistema", `Hora da chamada de vídeo (${c.duration_min} min). Entre agora: ${c.link}`);
+    await notifyOwner(bot, `🔔 Chamada com ${lead.name || "cliente"} em até 10 min (${c.duration_min} min). Entre na sala: ${c.link}`);
     count("chamadas_link_enviado");
   }
   const { data: past } = await sb.from("video_calls").update({ status: "realizada", updated_at: new Date().toISOString() }).eq("status", "confirmada").lt("ends_at", new Date(Date.now() - 15 * 60_000).toISOString()).select("id");

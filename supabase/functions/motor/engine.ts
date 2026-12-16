@@ -185,6 +185,17 @@ export async function send(bot: Bot, lead: Lead, out: Out, author: "bot" | "huma
   const txt = [out.caption, out.text, ...(out.buttons || []).map((b) => `[${b.label}]`)].filter(Boolean).join("\n");
   if (txt) await logMsg(lead, author, txt);
 }
+/** Aviso para o DONO no próprio WhatsApp ("mensagem para mim" do número conectado). Só WhatsApp pela extensão. */
+export async function notifyOwner(bot: Bot | null, text: string) {
+  try {
+    if (!bot || bot.platform !== "whatsapp" || (bot as any).instance !== "ext") return;
+    const { data: ag } = await sb.from("agents").select("ai").eq("workspace_id", bot.workspace_id).eq("id", bot.agent_id || "").maybeSingle();
+    if (ag?.ai?.notifyOwner === false) return;
+    const num = String(ag?.ai?.notifyPhone || (bot as any).username || "").replace(/\D/g, "");
+    if (num.length < 10) return;
+    await sb.from("wa_outbox").insert({ workspace_id: bot.workspace_id, bot_id: bot.id, chat_id: `${num}@c.us`, payload: { text, presence: "nenhum", owner: true } });
+  } catch (e) { console.error("aviso ao dono", e); }
+}
 export async function conversation(lead: Lead) {
   const { data } = await sb.from("conversations").upsert(
     { workspace_id: lead.workspace_id, lead_id: lead.id, agent_id: lead.agent_id, bot_id: lead.bot_id, lead_name: lead.name, updated_at: new Date().toISOString() },
@@ -449,7 +460,11 @@ export async function fulfill(ws: string, orderId: string) {
     const files = await mediaUrls(ws, pk.files || []);
     await send(bot, lead, { text: `📦 **${pk.name}**${pk.description ? `\n${pk.description}` : ""}`, media: files });
   }
-  if (aiContentSale) { await logMsg(lead, "sistema", `Pagamento confirmado: ${order.product_name} (${brl(order.amount_cents + (order.bump_cents || 0))})`); return; } // venda avulsa pela IA: sem o texto de pós-venda dos planos
+  if (aiContentSale) {
+    await logMsg(lead, "sistema", `Pagamento confirmado: ${order.product_name} (${brl(order.amount_cents + (order.bump_cents || 0))})`);
+    await notifyOwner(bot, `💰 Venda paga: ${order.product_name} — ${brl(order.amount_cents + (order.bump_cents || 0))} (${lead.name || "cliente"}). O conteúdo já foi enviado.`);
+    return;
+  } // venda avulsa pela IA: sem o texto de pós-venda dos planos
   const pv = agent?.flow?.posvenda;
   const offer = pv?.enabled !== false && pv?.offerPackId ? products.find((p) => p.id === pv.offerPackId && !bought.some((b: any) => b.id === p.id)) : null;
   const text = pv?.enabled !== false && pv?.text ? fill(pv.text, lead, { link: link || "(o link de acesso chega em uma mensagem separada)" }) : `Pagamento confirmado ✅${link ? `\nSeu acesso: ${link}` : ""}`;
