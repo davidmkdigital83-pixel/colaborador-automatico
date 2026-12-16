@@ -16,7 +16,7 @@ import { createPayment, getPaymentStatus, getPaymentDetails, cancelPayment, rene
 import { rulesOf, calculateBundlePrice, validateOffer, counterFor, keyOf, upsertOffer, openOffer, recentlyRejected, event, setStage, ownedIds, cleanCombination,
   upsellFor, scheduleRecovery, schedulePayReminder, optOut, commercialMemory, raiseFor, surpriseSelection, Rules } from "./sales.ts";
 import { identityOf, identityBlock, responseRules, stripEmoji } from "./identity.ts";
-import { callCfg, freeSlots, holdCall, parseStart, whenLabel, local } from "./calls.ts";
+import { callCfg, freeSlots, holdCall, parseStart, whenLabel, local, nowLabel } from "./calls.ts";
 
 export const INTENTS = ["GREETING", "INTRODUCTION", "GENERAL_CONVERSATION", "PERSONAL_QUESTION", "CONTENT_INTEREST", "PHOTO_REQUEST", "VIDEO_REQUEST",
   "PACK_REQUEST", "PRICE_INQUIRY", "NEGOTIATION", "PURCHASE_INTENT", "PAYMENT_QUESTION", "PAYMENT_CONFIRMATION", "DELIVERY_REQUEST", "POST_PURCHASE",
@@ -112,6 +112,7 @@ export async function getContext(t: Turn) {
     greeting_hint: mem.nome && (t.s.hist || []).length <= 1
       ? `conversa recomeçando com cliente conhecido: cumprimente pelo nome (${mem.nome})` : undefined,
     returning_after_hours: t.s.lastTurnAt ? Math.round((Date.now() - t.s.lastTurnAt) / 3_600_000) || undefined : undefined,
+    now_local: nowLabel({ offsetMin: -180 }),
     minutes_since_last_turn: t.s.lastTurnAt ? Math.round((Date.now() - t.s.lastTurnAt) / 60_000) : undefined,
     catalog_summary: { photos: cat.filter((c) => c.kind === "PHOTO").length, videos: cat.filter((c) => c.kind === "VIDEO").length,
       packs: cat.filter((c) => c.kind === "PACK").length, other: cat.filter((c) => !["PHOTO", "VIDEO", "PACK"].includes(c.kind)).length,
@@ -759,7 +760,7 @@ export async function runTool(t: Turn, name: string, args: any): Promise<any> {
       for (const d of slots) { if (prev && d.getTime() - prev.getTime() === cfg.step * 60_000 && whenLabel(d, cfg).replace(/ às .*/, "") === whenLabel(prev, cfg).replace(/ às .*/, "")) { prev = d; continue; } if (open) close(prev!); open = d; prev = d; }
       if (open) close(prev!);
       const wantedFree = wanted ? slots.some((d) => d.getTime() === wanted.getTime()) : undefined;
-      return { ok: true, options: cfg.options.map((o) => ({ duration_min: o.min, price: brl(o.price) })), hours: `das ${cfg.start} às ${cfg.end}`, duration_checked: dur,
+      return { ok: true, now: nowLabel(cfg), options: cfg.options.map((o) => ({ duration_min: o.min, price: brl(o.price) })), hours: `das ${cfg.start} às ${cfg.end}`, duration_checked: dur,
         wanted: wanted ? { start: fmt(wanted), label: whenLabel(wanted, cfg), free: wantedFree } : undefined,
         free_ranges: Object.fromEntries(byDay), example_starts: slots.slice(0, 3).map((d) => ({ start: fmt(d), label: whenLabel(d, cfg) })),
         hint: wanted ? (wantedFree ? `o horário que a pessoa quer está livre: se ela já topou o valor, use book_call com start "${fmt(wanted)}"` : "esse horário não está livre: ofereça o mais perto dele dentro de free_ranges") : slots.length ? "ofereça 2 ou 3 horários de forma natural dentro das faixas livres" : "não há horário livre nesse período: ofereça outro dia" };

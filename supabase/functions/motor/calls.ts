@@ -30,6 +30,11 @@ export function local(d: Date, cfg: CallCfg) {
 export function fromLocal(y: number, mo: number, d: number, minOfDay: number, cfg: CallCfg) {
   return new Date(Date.UTC(y, mo - 1, d, 0, 0) + minOfDay * 60_000 - cfg.offsetMin * 60_000);
 }
+/** "terça, 15/12/2026, 21:10" — data e hora de agora no fuso do agente (o modelo não sabe a data sozinho) */
+export function nowLabel(cfg: { offsetMin: number }, now = new Date()) {
+  const a = local(now, cfg as CallCfg);
+  return `${WD[a.wd]}, ${pad(a.d)}/${pad(a.mo)}/${a.y}, ${pad(Math.floor(a.min / 60))}:${pad(a.min % 60)}`;
+}
 const WD = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
 /** "hoje às 20:00" / "amanhã às 14:30" / "sexta (18/12) às 21:00" */
 export function whenLabel(d: Date, cfg: CallCfg, now = new Date()) {
@@ -49,7 +54,7 @@ export function parseStart(txt: string, cfg: CallCfg, now = new Date()): Date | 
   const n = local(now, cfg);
   let y = n.y, mo = n.mo, d = n.d;
   const iso = s.match(/(\d{4})-(\d{2})-(\d{2})/), br = s.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
-  if (iso) { y = +iso[1]; mo = +iso[2]; d = +iso[3]; }
+  if (iso) { y = +iso[1]; mo = +iso[2]; d = +iso[3]; if (y < n.y) y = n.y; } // o modelo às vezes erra o ano
   else if (br) { d = +br[1]; mo = +br[2]; if (br[3]) y = +br[3] < 100 ? 2000 + +br[3] : +br[3]; else if (mo < n.mo) y = n.y + 1; }
   else if (/amanha/.test(s)) { const t = new Date(Date.UTC(n.y, n.mo - 1, n.d) + 86_400_000); y = t.getUTCFullYear(); mo = t.getUTCMonth() + 1; d = t.getUTCDate(); }
   else {
