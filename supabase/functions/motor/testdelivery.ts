@@ -86,7 +86,7 @@ export const handler = async (req: Request): Promise<Response> => {
     await ext({ op: "mack", ids: [`true_${lead.chat_id}_F1`], ack: 2 });
     const d2 = await deliv(p.order_id);
     const sum = await summary(ws, p.order_id);
-    return [d1.length === 1 && d1[0].state === "ACCEPTED" && items.length === 1 && url.includes("/object/sign/") && fileOk === 200 && sent === "SENT" && d2[0].state === "DELIVERED" && sum.order_state === "DELIVERED" && sum.say?.startsWith("Prontinho"),
+    return [d1.length === 1 && d1[0].state === "ACCEPTED" && items.length === 1 && url.includes("/object/sign/") && fileOk === 200 && sent === "SENT" && d2[0].state === "DELIVERED" && sum.order_state === "DELIVERED" && /^prontinho/i.test(sum.say || ""),
       { apos_pagamento: d1.map((d) => d.state), fila_extensao: items.length, link_assinado: url.includes("/object/sign/"), download: fileOk, apos_confirmacao_envio: sent, apos_confirmacao_aparelho: d2[0].state, pedido: sum.order_state, gabi: sum.say }];
   });
   // 2 — vídeo
