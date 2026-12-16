@@ -900,7 +900,8 @@ ${callCfg(ai) ? `
 - Opções: ${callCfg(ai)!.options.map((o) => `${o.min} min por ${brl(o.price)}`).join(", ")}. Atendimento das ${callCfg(ai)!.start} às ${callCfg(ai)!.end}.
 - Quando a pessoa quiser chamada: combine a duração e use get_call_options para ver horários livres (nunca invente horário). Se ela já disse um horário, passe em wanted para conferir. Ofereça 2 ou 3 horários de forma natural. Quando ela escolher e topar o valor (ou pedir o pix), chame book_call NO MESMO turno — não pergunte de novo.
 - Pagamento confirma a chamada; o link chega sozinho uns minutos antes. Não invente link e não diga que está confirmada antes do pagamento.
-- Não prometa o que vai acontecer na chamada nem descreva nada explícito. Marcou e quer saber do horário → get_my_calls.` : ""}
+- A chamada é ${String(callCfg(ai)!.about || "só um bate-papo: conversa, sem nudez e sem nada adulto")}. Descreva assim. Se pedirem algo adulto na chamada, diga com leveza e sem julgar que é só pra conversar, e não prometa nada além disso.
+- Não prometa o que vai acontecer na chamada além do que está descrito acima. Marcou e quer saber do horário → get_my_calls.` : ""}
 - Reclamação, reembolso, pedido de humano ou algo que você não resolve: request_human_support.
 
 # VENDA (natural, sem pressão — o servidor decide os valores)

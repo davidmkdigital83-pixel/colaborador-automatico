@@ -5,7 +5,7 @@ import { sb, send, logMsg, getBot, brl, Bot, Lead } from "./engine.ts";
 import { stripEmoji } from "./identity.ts";
 
 export type CallOption = { min: number; price: number }; // price em centavos
-export type CallCfg = { enabled: boolean; offsetMin: number; start: string; end: string; days: number[]; options: CallOption[]; link: string; leadMin: number; step: number; holdMin: number };
+export type CallCfg = { about?: string; enabled: boolean; offsetMin: number; start: string; end: string; days: number[]; options: CallOption[]; link: string; leadMin: number; step: number; holdMin: number };
 
 const DEFAULT: CallCfg = { enabled: false, offsetMin: -180, start: "14:00", end: "23:30", days: [0, 1, 2, 3, 4, 5, 6],
   options: [{ min: 15, price: 4000 }, { min: 30, price: 7000 }], link: "", leadMin: 30, step: 30, holdMin: 30 };
