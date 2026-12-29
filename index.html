@@ -436,7 +436,7 @@ function route(){document.body.classList.remove('nav-open');const [p,a]=(locatio
 function toggleSide(){$('#app').classList.toggle('collapsed')}
 function renderNav(){
   $('#nav').innerHTML=ROUTES.map(r=>r.g?`<div class="grp">${r.g}</div>`:
-   `<a href="#${r.id}" class="${R.page===r.id||(R.page==='wizard'&&r.id==='agentes')?'on':''}" title="${r.t}">${ic(r.i)}<span>${r.t}</span>${r.id==='conversas'&&S.convos.filter(c=>c.attention).length?`<span class="badge red">${S.convos.filter(c=>c.attention).length}</span>`:''}</a>`).join('');
+   `<a href="#${r.id}" class="${R.page===r.id||(R.page==='wizard'&&r.id==='agentes')?'on':''}" title="${r.t}">${ic(r.i)}<span>${r.t}</span>${r.id==='conversas'&&S.convos.filter(c=>c.attention).length?`<span class="badge red">${S.convos.filter(c=>c.attention).length}</span>`:''}${r.id==='crm'&&LIVE.tasks.some(taskLate)?`<span class="badge red" title="Tarefas atrasadas">${LIVE.tasks.filter(taskLate).length}</span>`:''}</a>`).join('');
   const r=ROUTES.find(x=>x.id===R.page);
   $('#crumb').innerHTML=R.page==='wizard'?`Agentes › <b>Criar agente</b>`:`<b>${r?r.t:'Notificações'}</b>`;
   $('#ncount').textContent=S.notifs.length;
@@ -1042,14 +1042,14 @@ async function loadCrm(){const ws=CLOUD.ws.id;if(UI.crmBusy===ws)return;UI.crmBu
   const {data,error}=await CLOUD.sb.from('crm_funil').select('*').order('last_at',{ascending:false,nullsFirst:false}).limit(CRM_MAX);
   UI.crmBusy=null;if(CLOUD.ws?.id!==ws)return;
   UI.crm={ws,at:Date.now(),rows:error?(UI.crm?.ws===ws?UI.crm.rows:[]):data||[],err:error?crmErr(error):''};
-  if(R.page==='crm'){const b=$('#crmBoard'),x=b?.scrollLeft||0,typing=document.activeElement?.id==='crmQ';if(b&&typing)crmDraw();else{render();if($('#crmBoard'))$('#crmBoard').scrollLeft=x}}}
+  if(R.page==='crm'){if((UI.crmTab||'funil')!=='funil'&&$('#crmQ')===null&&UI.crmSeen===ws)return;UI.crmSeen=ws;const b=$('#crmBoard'),x=b?.scrollLeft||0,typing=document.activeElement?.id==='crmQ';if(b&&typing)crmDraw();else{render();if($('#crmBoard'))$('#crmBoard').scrollLeft=x}}}
 function crmList(){const q=(UI.crmQ||'').toLowerCase().trim(),ag=UI.crmAg||'',tg=UI.crmTag||'';
   return UI.crm.rows.filter(r=>(!ag||r.agent_id===ag)&&(!tg||r.tags.includes(tg))&&(!q||(crmName(r)+' '+(r.name||'')+' '+(crmPhone(r)||'')+' '+r.tags.join(' ')).toLowerCase().includes(q)))}
 function crmCard(r){const paid=r.paid_cents>0,auto=r.handler&&H_MAP[r.handler]!=='voce';
   return `<div class="kcard" draggable="true" tabindex="0" role="button" data-id="${esc(r.lead_id)}" onclick="openLead(this.dataset.id)" onkeydown="if(event.key==='Enter')openLead(this.dataset.id)" ondragstart="event.dataTransfer.setData('text/plain',this.dataset.id)">
    <div class="between" style="flex-wrap:nowrap"><b class="ell">${esc(crmName(r))}</b><span class="dim small" style="flex:none">${crmAgo(r.last_at)}</span></div>
    <div class="dim small ell">${esc(agName(r.agent_id))}</div>
-   <div class="row" style="gap:5px;margin-top:6px">${r.attention?'<span class="badge red">atenção</span>':''}${r.conversation_id&&!auto?'<span class="badge blue">com você</span>':''}${paid?`<span class="badge green">${brl(r.paid_cents)}</span>`:''}${r.pending_cents>0?`<span class="badge gold">Pix ${brl(r.pending_cents)}</span>`:''}${r.lost_reason?`<span class="badge">${esc(r.lost_reason)}</span>`:''}${r.tags.map(t=>`<span class="badge">#${esc(t)}</span>`).join('')}</div></div>`}
+   <div class="row" style="gap:5px;margin-top:6px">${taskBadge(r.lead_id)}${r.attention?'<span class="badge red">atenção</span>':''}${r.conversation_id&&!auto?'<span class="badge blue">com você</span>':''}${paid?`<span class="badge green">${brl(r.paid_cents)}</span>`:''}${r.pending_cents>0?`<span class="badge gold">Pix ${brl(r.pending_cents)}</span>`:''}${r.lost_reason?`<span class="badge">${esc(r.lost_reason)}</span>`:''}${r.tags.map(t=>`<span class="badge">#${esc(t)}</span>`).join('')}</div></div>`}
 function crmBoard(){const L=crmList();
   return CRM_COL.map(([k,l,c])=>{const rs=L.filter(r=>r.stage===k),v=rs.reduce((s,r)=>s+Number(k==='comprou'?r.paid_cents:k==='pagamento'?r.pending_cents:0),0),show=(UI.crmShow||{})[k]||50;
    return `<section class="kcol" data-k="${k}" aria-label="${l}" ondragover="event.preventDefault();this.classList.add('over')" ondragleave="this.classList.remove('over')" ondrop="event.preventDefault();this.classList.remove('over');moveLead(event.dataTransfer.getData('text/plain'),'${k}')">
@@ -1059,9 +1059,13 @@ function crmDraw(){const b=$('#crmBoard');if(!b)return;const x=b.scrollLeft;b.in
 function crmJump(k){const b=$('#crmBoard'),c=b?.querySelector(`[data-k="${k}"]`);if(c)b.scrollTo({left:c.offsetLeft-b.offsetLeft,behavior:'smooth'})}
 PAGES.crm=()=>{
   if(UI.crm?.ws!==CLOUD.ws?.id){loadCrm();return '<p class="muted">Carregando…</p>'}
+  const tab=UI.crmTab||'funil',late=LIVE.tasks.filter(taskLate).length;
+  const head=`<div class="between" style="margin-bottom:14px"><div><h1>CRM</h1><p class="muted">${{funil:'Seus leads por etapa. A IA move sozinha; você pode arrastar ou trocar a etapa na ficha.',tarefas:'O que você combinou de fazer com cada cliente.',relatorio:'Até onde os leads chegam e por que você perde vendas.'}[tab]}</p></div><button class="btn" onclick="crmReload()">Atualizar</button></div>
+  <div style="margin-bottom:14px"><div class="tabs">${[['funil','Funil'],['tarefas','Tarefas'],['relatorio','Relatório']].map(([k,l])=>`<button class="${tab===k?'on':''}" onclick="UI.crmTab='${k}';UI.crmRep=null;render()">${l}${k==='tarefas'&&LIVE.tasks.length?` <span class="badge ${late?'red':''}" style="padding:0 6px" title="${late?'atrasadas':'abertas'}">${late||LIVE.tasks.length}</span>`:''}</button>`).join('')}</div></div>`;
+  if(tab==='tarefas')return banners()+head+`<div id="crmTasks">${tasksView()}</div>`;
+  if(tab==='relatorio')return banners()+head+reportView();
   const {rows,err}=UI.crm,tags=[...new Set(rows.flatMap(r=>r.tags))].sort();if(UI.crmTag&&!tags.includes(UI.crmTag))UI.crmTag='';
-  return banners()+`<div class="between" style="margin-bottom:14px"><div><h1>CRM</h1><p class="muted">Seus leads por etapa. A IA move sozinha; você pode arrastar ou trocar a etapa na ficha.</p></div><button class="btn" onclick="loadCrm()">Atualizar</button></div>
-  ${err?`<div class="banner"><span>⚠️ ${esc(err)}</span><button class="btn sm" onclick="loadCrm()">Tentar de novo</button></div>`:''}
+  return banners()+head+`${err?`<div class="banner"><span>⚠️ ${esc(err)}</span><button class="btn sm" onclick="loadCrm()">Tentar de novo</button></div>`:''}
   ${rows.length?`<div class="row" style="margin-bottom:12px"><input class="inp" id="crmQ" style="flex:1 1 200px;width:auto" placeholder="Buscar nome, telefone ou etiqueta" aria-label="Buscar lead" value="${esc(UI.crmQ||'')}" oninput="UI.crmQ=this.value;crmDraw()">
    <select class="inp" style="flex:0 1 190px;width:auto" aria-label="Agente" onchange="UI.crmAg=this.value;crmDraw()"><option value="">Todos os agentes</option>${S.agents.map(a=>`<option value="${esc(a.id)}" ${UI.crmAg===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select>
    ${tags.length?`<select class="inp" style="flex:0 1 160px;width:auto" aria-label="Etiqueta" onchange="UI.crmTag=this.value;crmDraw()"><option value="">Toda etiqueta</option>${tags.map(t=>`<option ${UI.crmTag===t?'selected':''}>${esc(t)}</option>`).join('')}</select>`:''}</div>
@@ -1084,13 +1088,14 @@ function crmSync(id){const s=$('#leadStage');if(s&&UI.lead?.id===id)s.value=crmL
 async function openLead(id){const r=crmLead(id);if(!r)return;UI.lead={id};
   if(!$('#leadBox'))modal(esc(crmName(r)),'<div id="leadBox"><p class="muted">Carregando…</p></div>','','lg');
   const sb=CLOUD.sb,q=(t,o='created_at')=>sb.from(t).select('*').eq('lead_id',id).order(o,{ascending:false}).limit(100);
-  const [n,h,o,m,ms]=await Promise.all([q('crm_notes'),q('sales_stage_history'),q('orders'),sb.from('customer_memory').select('key,value').eq('lead_id',id).order('key'),
+  const [k,n,h,o,m,ms]=await Promise.all([q('crm_tasks'),q('crm_notes'),q('sales_stage_history'),q('orders'),sb.from('customer_memory').select('key,value').eq('lead_id',id).order('key'),
     r.conversation_id?sb.from('messages').select('*').eq('conversation_id',r.conversation_id).order('created_at',{ascending:false}).limit(60):{data:[]}]);
   if(UI.lead?.id!==id||!$('#leadBox'))return; // fechou ou abriu outro enquanto carregava
-  const bad=[n,h,o,m,ms].find(x=>x.error);if(bad)toast('Parte da ficha não carregou: '+crmErr(bad.error));
-  UI.lead={id,n:n.data||[],h:h.data||[],o:o.data||[],m:m.data||[],ms:(ms.data||[]).slice().reverse(),draft:val('crmNote')};leadDraw()}
+  const bad=[k,n,h,o,m,ms].find(x=>x.error);if(bad)toast('Parte da ficha não carregou: '+crmErr(bad.error));
+  UI.lead={id,k:k.data||[],n:n.data||[],h:h.data||[],o:o.data||[],m:m.data||[],ms:(ms.data||[]).slice().reverse(),draft:val('crmNote')};leadDraw()}
 function leadDraw(){const L=UI.lead,r=crmLead(L.id),box=$('#leadBox');if(!r||!box)return;const ph=crmPhone(r),conv=r.conversation_id&&LIVE.convos.some(c=>c.id===r.conversation_id);
-  const line=[...L.n.map(x=>({t:x.created_at,k:x.kind,x:x.text,id:x.id})),...L.h.map(x=>({t:x.created_at,k:'ia',x:(STAGE_L[x.from_stage]||'Início')+' → '+(STAGE_L[x.to_stage]||x.to_stage)+(x.reason?' · '+x.reason:'')}))].sort((a,b)=>new Date(b.t)-new Date(a.t));
+  const open=L.k.filter(x=>!x.done_at).sort((a,b)=>new Date(a.due_at)-new Date(b.due_at));
+  const line=[...L.k.filter(x=>x.done_at).map(x=>({t:x.done_at,k:'feita',x:x.title})),...L.n.map(x=>({t:x.created_at,k:x.kind,x:x.text,id:x.id})),...L.h.map(x=>({t:x.created_at,k:'ia',x:(STAGE_L[x.from_stage]||'Início')+' → '+(STAGE_L[x.to_stage]||x.to_stage)+(x.reason?' · '+x.reason:'')}))].sort((a,b)=>new Date(b.t)-new Date(a.t));
   box.innerHTML=`<div class="row" style="margin-bottom:14px">${ph?`<a class="btn sm" href="https://wa.me/${ph}" target="_blank" rel="noopener">${ic('wa',14)} +${ph}</a>`:''}${conv?`<button class="btn sm gold" onclick="closeModal();UI.convoFilter='todas';go('conversas');openConvo('${esc(r.conversation_id)}')">Abrir conversa</button>`:''}${r.blocked?'<span class="badge red">bloqueou o bot</span>':''}${r.do_not_contact?'<span class="badge red">não quer receber mensagens</span>':''}<span class="muted small">${esc(agName(r.agent_id))}${r.started_at?' · desde '+fmtDate(r.started_at):''}</span></div>
   <div class="grid g2" style="align-items:start"><div>
    <div class="field"><label class="f" for="leadStage">Etapa</label><select class="inp" id="leadStage" data-id="${esc(r.lead_id)}" onchange="const k=this.value;this.value=crmLead(this.dataset.id).stage;moveLead(this.dataset.id,k)">${CRM_COL.map(([k,l])=>`<option value="${k}" ${r.stage===k?'selected':''} ${CRM_AUTO.includes(k)&&r.stage!==k?'disabled':''}>${l}</option>`).join('')}</select><p class="hint">${r.manual?'Definida por você. Se a IA avançar a venda, a etapa acompanha.':'Definida pela IA.'}${r.lost_reason?' Motivo: '+esc(r.lost_reason):''}</p></div>
@@ -1098,8 +1103,9 @@ function leadDraw(){const L=UI.lead,r=crmLead(L.id),box=$('#leadBox');if(!r||!bo
    <h3 style="margin-bottom:6px">Pedidos <span class="muted small">· ${brl(Number(r.paid_cents))} pagos</span></h3><ul class="list" style="margin-bottom:14px">${L.o.map(o=>{const s=OST[o.status]||[o.status||'—',''];return `<li><span>${esc(o.product_name||'Pedido')}<span class="dim small" style="display:block">${o.created_at?fmtDT(o.created_at):''}</span></span><span style="text-align:right"><b>${brl((o.amount_cents||0)+(o.bump_cents||0))}</b><br><span class="badge ${s[1]}">${esc(s[0])}</span></span></li>`}).join('')||'<li class="muted">Nenhum pedido ainda.</li>'}</ul>
    ${L.m.length?`<h3 style="margin-bottom:6px">O que a IA sabe</h3><ul class="list">${L.m.map(x=>`<li><span class="muted">${esc(x.key.replace(/_/g,' '))}</span><span style="text-align:right">${esc(x.value)}</span></li>`).join('')}</ul>`:''}
   </div><div>
+   <h3 style="margin-bottom:6px">Tarefas</h3>${open.length?`<ul class="list" style="margin-bottom:8px">${open.map(x=>taskRow(x,false)).join('')}</ul>`:''}<button class="btn sm" style="margin-bottom:14px" onclick="taskForm(null,UI.lead.id)">${ic('plus',14)} Nova tarefa</button>
    <div class="field"><label class="f" for="crmNote">Nova anotação</label><textarea class="inp" id="crmNote" maxlength="2000" style="min-height:64px" placeholder="Só você vê. A IA não lê.">${esc(L.draft||'')}</textarea><button class="btn gold sm" id="crmNoteBtn" style="margin-top:8px" onclick="addNote()">Salvar anotação</button></div>
-   <h3 style="margin-bottom:6px">Linha do tempo</h3><ul class="list kscroll">${line.map(x=>`<li><span style="min-width:0;overflow-wrap:anywhere;white-space:pre-wrap">${x.k==='nota'?'📝 ':x.k==='ia'?'<span class="badge">IA</span> ':'<span class="badge gold">Você</span> '}${esc(x.x)}<span class="dim small" style="display:block">${fmtDT(x.t)}</span></span>${x.k==='nota'?`<button class="x" aria-label="Apagar anotação" onclick="delNote('${esc(x.id)}')">×</button>`:''}</li>`).join('')||'<li class="muted">Nada registrado ainda.</li>'}</ul>
+   <h3 style="margin-bottom:6px">Linha do tempo</h3><ul class="list kscroll">${line.map(x=>`<li><span style="min-width:0;overflow-wrap:anywhere;white-space:pre-wrap">${x.k==='nota'?'📝 ':x.k==='feita'?'✅ ':x.k==='ia'?'<span class="badge">IA</span> ':'<span class="badge gold">Você</span> '}${esc(x.x)}<span class="dim small" style="display:block">${fmtDT(x.t)}</span></span>${x.k==='nota'?`<button class="x" aria-label="Apagar anotação" onclick="delNote('${esc(x.id)}')">×</button>`:''}</li>`).join('')||'<li class="muted">Nada registrado ainda.</li>'}</ul>
    <h3 style="margin:14px 0 6px">Conversa <span class="muted small">· últimas mensagens</span></h3><div class="kscroll" id="leadMsgs" style="display:flex;flex-direction:column;gap:8px">${L.ms.map(m=>`<div class="bub ${m.author==='lead'?'in':'out'}" style="background:${m.author==='lead'?'var(--panel2)':m.author==='humano'?'#3A2F14':'#1D2B3A'}">${md(m.text||'')}<span class="t">${fmtDT(m.created_at)}</span></div>`).join('')||'<p class="muted small">Sem mensagens.</p>'}</div>
   </div></div>`;
   const b=$('#leadMsgs');b.scrollTop=b.scrollHeight}
@@ -1114,6 +1120,57 @@ async function addNote(){const text=val('crmNote'),id=UI.lead?.id,b=$('#crmNoteB
   if(UI.lead?.id===id&&$('#leadBox')){UI.lead.n.unshift(data);UI.lead.draft='';leadDraw()}toast('Anotação salva')}
 async function delNote(nid){if(!confirm('Apagar esta anotação?'))return;const L=UI.lead;const {error}=await CLOUD.sb.from('crm_notes').delete().eq('id',nid);if(error)return toast(crmErr(error));
   L.n=L.n.filter(x=>x.id!==nid);if(UI.lead===L&&$('#leadBox')){L.draft=val('crmNote');leadDraw()}}
+
+// ---------- CRM: tarefas com lembrete (o aviso no WhatsApp sai da função crm_lembretes no banco)
+const taskLate=t=>!t.done_at&&new Date(t.due_at)<=Date.now();
+const taskLead=t=>{const r=UI.crm?.ws===CLOUD.ws?.id&&crmLead(t.lead_id);return r?crmName(r):S.leads.find(l=>l.id===t.lead_id)?.name||'Cliente'};
+const extOnline=()=>LIVE.bots.some(b=>b.platform==='whatsapp'&&b.instance==='ext'&&b.last_seen&&Date.now()-new Date(b.last_seen)<12e4);
+function taskBadge(id){const ts=LIVE.tasks.filter(t=>t.lead_id===id);if(!ts.length)return'';return ts.some(taskLate)?'<span class="badge red">⏰ atrasada</span>':`<span class="badge">⏰ ${fmtDT(ts[0].due_at)}</span>`}
+function taskRow(t,who=true){const l=taskLate(t);return `<li><label style="display:flex;gap:9px;min-width:0;cursor:pointer"><input type="checkbox" style="margin-top:3px;accent-color:var(--gold);flex:none" ${t.done_at?'checked':''} onchange="doneTask('${esc(t.id)}',this.checked)" aria-label="Concluir ${esc(t.title)}"><span style="min-width:0;overflow-wrap:anywhere">${t.done_at?`<s class="muted">${esc(t.title)}</s>`:esc(t.title)}<span class="small" style="display:block;color:${l?'var(--red)':'var(--muted)'}">${t.done_at?'feita em '+fmtDT(t.done_at):(l?'atrasada · ':'')+fmtDT(t.due_at)}</span></span></label><span class="row" style="gap:4px;flex:none">${who&&crmLead(t.lead_id)?`<button class="btn sm" data-id="${esc(t.lead_id)}" onclick="openLead(this.dataset.id)" style="max-width:130px;overflow:hidden">${esc(taskLead(t))}</button>`:who?`<span class="dim small">${esc(taskLead(t))}</span>`:''}${t.done_at?'':`<button class="btn sm ghost" aria-label="Editar tarefa" onclick="taskForm('${esc(t.id)}')">${ic('edit',14)}</button>`}</span></li>`}
+function tasksView(){const end=new Date();end.setHours(23,59,59,999);const T=LIVE.tasks,on=extOnline(),wa=LIVE.bots.some(b=>b.platform==='whatsapp'&&b.instance==='ext');
+  const G=[['Atrasadas',T.filter(taskLate)],['Hoje',T.filter(t=>!taskLate(t)&&new Date(t.due_at)<=end)],['Próximas',T.filter(t=>new Date(t.due_at)>end)]];
+  return (LIVE.tasksErr?`<div class="banner"><span>⚠️ ${esc(LIVE.tasksErr)}</span></div>`:'')+`<div class="banner blue"><span>${wa?(on?'🔔 Na hora marcada, o lembrete chega no seu WhatsApp e aqui no painel.':'🔕 Seu WhatsApp Web está desconectado. O lembrete aparece aqui no painel e só chega no WhatsApp se a extensão voltar em até 24 horas.'):'🔔 O lembrete aparece aqui no painel. Para receber também no WhatsApp, conecte a extensão em Minhas Contas.'}</span></div>
+  ${T.length?`<div class="card">${G.filter(g=>g[1].length).map(([l,ts],i)=>`<h3 style="margin:${i?16:0}px 0 4px">${l} <span class="muted small">· ${ts.length}</span></h3><ul class="list">${ts.map(t=>taskRow(t)).join('')}</ul>`).join('')}</div>`:`<div class="card">${empty('cal','Nenhuma tarefa aberta','Abra a ficha de um lead no Funil e toque em Nova tarefa.',`<button class="btn gold" onclick="UI.crmTab='funil';render()">Ir para o Funil</button>`)}</div>`}`}
+const dtLocal=d=>new Date(d-new Date(d).getTimezoneOffset()*6e4).toISOString().slice(0,16);
+function taskWhen(k){const d=new Date();if(k==='1h')d.setHours(d.getHours()+1);else{d.setDate(d.getDate()+k);d.setHours(9,0,0,0)}$('#tkDue').value=dtLocal(+d)}
+function taskForm(id,leadId){const t=id?LIVE.tasks.find(x=>x.id===id)||UI.lead?.k?.find(x=>x.id===id):null;if(id&&!t)return;
+  UI.tk={id,lead:t?.lead_id||leadId,back:!!$('#leadBox'),draft:val('crmNote')};const d=new Date();d.setDate(d.getDate()+1);d.setHours(9,0,0,0);
+  modal(t?'Editar tarefa':'Nova tarefa',`<div class="field"><label class="f" for="tkT">O que fazer</label><input class="inp" id="tkT" maxlength="200" placeholder="Ex.: perguntar se conseguiu pagar" value="${esc(t?.title||'')}"></div><div class="field"><label class="f" for="tkDue">Quando lembrar</label><input class="inp" type="datetime-local" id="tkDue" value="${dtLocal(t?+new Date(t.due_at):+d)}"><div class="row" style="margin-top:8px;gap:6px">${[["'1h'",'Em 1 hora'],[1,'Amanhã 9h'],[3,'Em 3 dias'],[7,'Em 1 semana']].map(([k,l])=>`<button class="btn sm" onclick="taskWhen(${k})">${l}</button>`).join('')}</div></div><p class="hint">Só você vê. O cliente não recebe nada.</p>`,
+  `${t?`<button class="btn red" style="margin-right:auto" onclick="delTask('${esc(t.id)}')">Excluir</button>`:''}<button class="btn" onclick="taskBack()">Cancelar</button><button class="btn gold" id="tkB" onclick="saveTask()">Salvar</button>`);$('#tkT').focus()}
+function taskBack(){const b=UI.tk;closeModal();if(b?.back&&crmLead(b.lead)){const d=b.draft;openLead(b.lead).then(()=>{const e=$('#crmNote');if(e&&d&&!e.value)e.value=d})}}
+function tasksDraw(){LIVE.tasks.sort((a,b)=>new Date(a.due_at)-new Date(b.due_at));renderNav();if(R.page!=='crm')return;if($('#crmBoard'))crmDraw();else if($('#crmTasks'))$('#crmTasks').innerHTML=tasksView()}
+async function saveTask(){const title=val('tkT'),v=val('tkDue'),due=v?new Date(v):null;if(!title)return toast('Escreva o que fazer');if(!due||isNaN(due))return toast('Escolha a data e a hora');
+  const k=UI.tk,old=LIVE.tasks.find(x=>x.id===k.id),same=old&&dtLocal(+new Date(old.due_at))===v;if(!same&&due<=Date.now())return toast('Escolha um horário no futuro');
+  const b=$('#tkB');b.disabled=true;const sb=CLOUD.sb.from('crm_tasks'),row=same?{title}:{title,due_at:due.toISOString(),notified_at:null};
+  const {data,error}=await(k.id?sb.update(row).eq('id',k.id):sb.insert({workspace_id:CLOUD.ws.id,lead_id:k.lead,...row})).select().single();
+  if(error){b.disabled=false;return toast(crmErr(error))}
+  LIVE.tasks=LIVE.tasks.filter(x=>x.id!==data.id).concat(data);LIVE._due?.delete(data.id);tasksDraw();toast('Tarefa salva');if(UI.tk===k)taskBack()}
+async function doneTask(id,on){const done_at=on?new Date().toISOString():null;const {data,error}=await CLOUD.sb.from('crm_tasks').update({done_at}).eq('id',id).select().single();
+  if(error){toast(crmErr(error));return tasksDraw()}
+  LIVE.tasks=LIVE.tasks.filter(x=>x.id!==id).concat(on?[]:[data]);tasksDraw();toast(on?'Tarefa concluída':'Tarefa reaberta');
+  if(UI.lead?.k&&$('#leadBox')){UI.lead.k=UI.lead.k.map(x=>x.id===id?data:x);UI.lead.draft=val('crmNote');leadDraw()}}
+async function delTask(id){if(!confirm('Excluir esta tarefa?'))return;const {error}=await CLOUD.sb.from('crm_tasks').delete().eq('id',id);if(error)return toast(crmErr(error));LIVE.tasks=LIVE.tasks.filter(x=>x.id!==id);tasksDraw();taskBack()}
+function tasksDue(){ // avisa no painel uma vez por tarefa que venceu
+  LIVE._due??=new Set();for(const t of LIVE.tasks.filter(taskLate)){if(LIVE._due.has(t.id))continue;LIVE._due.add(t.id);const at=+new Date(t.due_at);if(!S.notifs.some(n=>n.t===at&&n.text.startsWith('⏰ '+t.title)))S.notifs.unshift({t:at,text:`⏰ ${t.title} (${taskLead(t)})`});if(Date.now()-new Date(t.due_at)<6e5)toast('⏰ '+t.title)}}
+
+// ---------- CRM: relatório de conversão
+async function loadCrmRep(){const ws=CLOUD.ws.id,days=UI.crmDays||30;const {data,error}=await CLOUD.sb.rpc('crm_relatorio',{p_days:days});if(CLOUD.ws?.id!==ws||(UI.crmDays||30)!==days)return;UI.crmRep={ws,days,d:data,err:error?crmErr(error):''};if(R.page==='crm'&&UI.crmTab==='relatorio')render()}
+function crmReload(){if(UI.crmTab==='relatorio'){UI.crmRep=null;return render()}if(UI.crmTab==='tarefas')return loadLive().then(tasksDraw);loadCrm()}
+function reportView(){const days=UI.crmDays||30,X=UI.crmRep;
+  const sel=`<div class="tabs" style="margin-bottom:14px">${[7,30,90,365].map(d=>`<button class="${d===days?'on':''}" onclick="UI.crmDays=${d};render()">${d===365?'1 ano':d+' dias'}</button>`).join('')}</div>`;
+  if(X?.ws!==CLOUD.ws?.id||X.days!==days){loadCrmRep();return sel+'<p class="muted">Carregando…</p>'}
+  if(X.err)return sel+`<div class="banner"><span>⚠️ ${esc(X.err)}</span><button class="btn sm" onclick="crmReload()">Tentar de novo</button></div>`;
+  const d=X.d,e=d.etapas,L=['Entraram em contato','Demonstraram interesse','Receberam proposta','Geraram pagamento','Compraram'];
+  if(!d.leads)return sel+`<div class="card">${empty('chart','Nenhum lead novo no período','Escolha um período maior ou volte quando seus agentes atenderem mais pessoas.')}</div>`;
+  let wi=0;for(let i=1;i<5;i++)if(e[i-1]-e[i]>(wi?e[wi-1]-e[wi]:0))wi=i;
+  const mx=Math.max(1,...d.motivos.map(m=>m.n));
+  return sel+`<div class="grid g4" style="margin-bottom:14px">${kpi('Leads novos',num(d.leads),'no período')}${kpi('Conversão',pct(e[4]/d.leads),num(e[4])+' compraram')}${kpi('Receita',brl(d.receita_cents),'desses leads')}${kpi('Pix em aberto',brl(d.aberto_cents),'ainda não pago')}</div>
+  <div class="grid g2" style="margin-bottom:14px;align-items:start"><div class="card funnel"><div class="card-h"><div><h2>Até onde os leads chegam</h2><p>Etapa mais avançada que cada lead já alcançou</p></div></div>
+    ${L.map((l,i)=>`<div class="fs"><div class="between small" style="margin-bottom:4px"><span>${l}</span><span class="muted">${i&&e[i-1]?pct(e[i]/e[i-1])+' da etapa anterior':''}</span></div><div class="bar" style="width:${Math.max(8,e[i]/d.leads*100)}%">${num(e[i])}</div></div>`).join('')}
+    ${wi?`<p class="hint">Maior perda: <b style="color:var(--text)">${L[wi-1]} → ${L[wi]}</b> (${num(e[wi-1]-e[wi])} ${e[wi-1]-e[wi]===1?'lead':'leads'}).</p>`:''}</div>
+   <div class="card"><div class="card-h"><div><h2>Por que você perde</h2><p>${num(d.perdidos)} ${d.perdidos===1?'lead perdido':'leads perdidos'} no período</p></div></div>
+    ${d.motivos.slice(0,8).map(m=>`<div style="margin-bottom:11px"><div class="between small" style="flex-wrap:nowrap"><span style="overflow-wrap:anywhere">${esc(m.motivo.charAt(0).toUpperCase()+m.motivo.slice(1))}</span><b>${num(m.n)}</b></div><div class="hbar" style="margin-top:5px"><i style="width:${m.n/mx*100}%"></i></div></div>`).join('')||'<p class="muted small">Nenhum lead marcado como perdido.</p>'}</div></div>
+  <div class="card pad0"><div style="padding:16px 18px 6px"><h2>Por agente</h2></div><table><thead><tr><th>Agente</th><th>Leads</th><th>Compraram</th><th>Conversão</th><th>Receita</th></tr></thead><tbody>${d.agentes.map(a=>`<tr><td>${esc(agName(a.agent_id))}</td><td>${num(a.leads)}</td><td>${num(a.compraram)}</td><td>${pct(a.compraram/a.leads)}</td><td><b>${brl(a.receita_cents)}</b></td></tr>`).join('')}</tbody></table></div>`}
 
 // ---------- Relatórios ----------
 PAGES.relatorios=()=>{
@@ -1758,7 +1815,7 @@ async function authSubmit(){const email=$('#aEmail').value.trim(),pass=$('#aPass
   btn.disabled=false;btn.textContent=AUTH.mode==='in'?'Entrar':'Criar conta'}
 async function resetPass(){const email=$('#aEmail').value.trim();if(!email){$('#aErr').textContent='Digite seu e-mail acima e clique de novo.';return}
   const {error}=await CLOUD.sb.auth.resetPasswordForEmail(email,{redirectTo:APP_URL});$('#aErr').textContent=error?error.message:'Se o e-mail tiver conta, enviamos o link para trocar a senha.'}
-async function logout(){await cloudFlush();await CLOUD.sb.auth.signOut();CLOUD.user=null;CLOUD.ws=null;S=null;$('#auth').style.display='grid';authMode('in')}
+async function logout(){await cloudFlush();await CLOUD.sb.auth.signOut();CLOUD.user=null;CLOUD.ws=null;S=null;LIVE.tasks=[];LIVE._due=null;$('#auth').style.display='grid';authMode('in')}
 async function afterLogin(user){
   CLOUD.user=user;cloudStatus('saving','Carregando…');
   let {data:ws,error}=await CLOUD.sb.from('workspaces').select('*').eq('owner_id',user.id).maybeSingle();
@@ -1815,21 +1872,23 @@ async function boot(){
 // =========================================================
 // MOTOR — ligação do painel com os bots reais (Supabase Edge Function "motor")
 // =========================================================
-const LIVE={bots:[],chats:[],runs:[],convos:[],msgs:{},secrets:null,loaded:false};
+const LIVE={tasks:[],tasksErr:'',bots:[],chats:[],runs:[],convos:[],msgs:{},secrets:null,loaded:false};
 async function api(action,payload={}){
   const {data:{session}}=await CLOUD.sb.auth.getSession();if(!session)throw new Error('Faça login novamente.');
   const r=await fetch(SB_URL+'/functions/v1/motor/admin',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,apikey:SB_KEY},body:JSON.stringify({action,...payload})});
   const j=await r.json().catch(()=>({}));if(!r.ok||j.error)throw new Error(j.error||('Erro '+r.status));return j}
 async function loadLive(){
   if(!CLOUD.user||!CLOUD.ws||!S)return;const sb=CLOUD.sb;
-  const [b,c,o,l,cv,ru,sec]=await Promise.all([sb.from('bots').select('*').order('created_at'),sb.from('bot_chats').select('*').order('updated_at',{ascending:false}),
+  const wsId=CLOUD.ws.id;const [b,c,o,l,cv,ru,sec,tk]=await Promise.all([sb.from('bots').select('*').order('created_at'),sb.from('bot_chats').select('*').order('updated_at',{ascending:false}),
     sb.from('orders').select('*').eq('origin','bot').order('created_at',{ascending:false}).limit(1000),sb.from('leads').select('*').eq('origin','bot').order('started_at',{ascending:false}).limit(2000),
-    sb.from('conversations').select('*').order('updated_at',{ascending:false}).limit(200),sb.from('runs').select('*').order('created_at',{ascending:false}).limit(300),sb.rpc('secrets_status')]);
-  LIVE.bots=b.data||[];LIVE.chats=c.data||[];LIVE.runs=ru.data||[];LIVE.convos=cv.data||[];LIVE.secrets=sec.data||null;LIVE.loaded=true;
+    sb.from('conversations').select('*').order('updated_at',{ascending:false}).limit(200),sb.from('runs').select('*').order('created_at',{ascending:false}).limit(300),sb.rpc('secrets_status'),sb.from('crm_tasks').select('*').is('done_at',null).order('due_at').limit(500)]);
+  if(!S||CLOUD.ws?.id!==wsId)return;
+  LIVE.bots=b.data||[];LIVE.chats=c.data||[];LIVE.runs=ru.data||[];LIVE.convos=cv.data||[];LIVE.secrets=sec.data||null;LIVE.loaded=true;if(!tk.error)LIVE.tasks=tk.data||[];LIVE.tasksErr=tk.error?crmErr(tk.error):'';
   S.orders=S.orders.filter(x=>!x._bot).concat((o.data||[]).map(r=>({id:r.id,_bot:true,leadId:r.lead_id,agentId:r.agent_id,kind:r.kind,itemId:r.product_id,itemName:r.product_name,amount:r.amount_cents,bump:r.bump_cents||0,status:r.status,recovered:!!r.recovered,fromMailing:r.via==='mailing',created:new Date(r.created_at).getTime(),source:r.source||'organic',linkId:r.link_id,via:r.via||'direta'})));
   S.leads=S.leads.filter(x=>!x._bot).concat((l.data||[]).map(r=>({id:r.id,_bot:true,name:r.name,agentId:r.agent_id,linkId:r.link_id,source:r.source||'organic',started:new Date(r.started_at).getTime(),sawOffer:!!r.saw_offer,chatId:r.chat_id,platform:r.platform})));
   LIVE.bots.forEach(bt=>{const a=S.agents.find(x=>x.id===bt.agent_id);if(a){a.botId=bt.id;if(bt.username)a.username=bt.username;a.botStatus=bt.status}});
   const att=LIVE.convos.filter(c=>c.attention).length;if(att&&att!==LIVE._att){LIVE._att=att;S.notifs.unshift({t:Date.now(),text:`${att} conversa(s) precisam de atenção`})}
+  tasksDue();
 }
 const botOf=a=>LIVE.bots.find(b=>b.agent_id===a.id);
 function botBadge(a){const b=botOf(a);if(!b)return `<span class="badge red">Bot não conectado</span>`;
