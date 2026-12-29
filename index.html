@@ -157,6 +157,17 @@ textarea.inp{resize:vertical;min-height:90px;line-height:1.5}
 .citem p{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:200px}
 .cview{display:flex;flex-direction:column;min-width:0}
 .cview .msgs{flex:1;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:8px}
+/* crm */
+.kanban{display:flex;gap:10px;overflow-x:auto;align-items:flex-start;padding-bottom:10px}
+.kcol{flex:1 0 176px;min-width:0;max-width:340px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:8px}
+.kcol.over{border-color:var(--gold)}
+.kh{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:2px 4px 10px;font-size:13px}
+.kbody{display:grid;gap:8px;max-height:calc(100vh - 330px);min-height:90px;overflow-y:auto;align-content:start}
+.kcard{background:var(--panel2);border:1px solid var(--line2);border-radius:10px;padding:10px 11px;cursor:pointer;min-width:0}
+.kcard:hover,.kcard:focus-visible{border-color:var(--gold);outline:none}
+.kcard b{font-size:13px}.ell{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kjump{display:none}
+.kscroll{max-height:260px;overflow-y:auto}
 /* calendar */
 .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
 .cal .dh{font-size:10.5px;color:var(--muted);text-align:center;font-weight:600;letter-spacing:.06em;padding:4px}
@@ -247,6 +258,10 @@ pre.code .c{color:var(--dim)}
   .modal{max-width:100%!important;width:100%;max-height:94dvh;border-radius:16px 16px 0 0}
   .modal .grid[style*="240px"],.modal .grid[style*="1fr 2"]{grid-template-columns:1fr!important}
   #toasts{left:12px;right:12px;bottom:12px}
+  .kjump{display:flex;margin-bottom:10px}
+  .kanban{scroll-snap-type:x mandatory}
+  .kcol{flex:0 0 84vw;max-width:none;scroll-snap-align:start}
+  .kbody{max-height:none}
 }
 </style>
 </head>
@@ -381,6 +396,7 @@ const ROUTES=[
  {id:'dashboard',t:'Dashboard',i:'home'},
  {id:'carteira',t:'Carteira',i:'wallet'},
  {g:'Vendas'},
+ {id:'crm',t:'CRM',i:'target'},
  {id:'pedidos',t:'Pedidos',i:'wallet'},
  {id:'assinantes',t:'Assinantes',i:'users'},
  {id:'planos',t:'Planos',i:'zap'},
@@ -1011,6 +1027,93 @@ async function resolveConvo(){const lc=LIVE.convos.find(c=>c.id===UI.convo);if(l
 async function sendConvo(){const t=val('cin');if(!t)return;const lc=LIVE.convos.find(c=>c.id===UI.convo);
   if(lc){$('#cin').value='';try{await api('send_message',{leadId:lc.lead_id,text:t});await loadMsgs(lc.id);render()}catch(e){toast(e.message)}return}
   const c=S.convos.find(c=>c.id===UI.convo);c.msgs.push({from:'voce',text:t,t:Date.now()});c.updated=Date.now();save();render()}
+
+// ---------- CRM: funil por lead e ficha (view crm_funil; mover à mão não mexe no funil da IA)
+const CRM_COL=[['novo','Novo contato','var(--muted)'],['interessado','Interessado','var(--blue)'],['proposta','Proposta','var(--purple)'],['pagamento','Pagamento','var(--gold)'],['comprou','Comprou','var(--green)'],['perdido','Perdido','var(--red)']];
+const CRM_AUTO=['pagamento','comprou'];const CRM_MAX=1000;
+const CRM_LOST=['Achou caro','Parou de responder','Comprou em outro lugar','Não tem interesse','Contato errado'];
+const crmL=k=>CRM_COL.find(c=>c[0]===k)?.[1]||k;
+const crmLead=id=>UI.crm?.rows.find(r=>r.lead_id===id);
+const crmName=r=>r.name&&!/^\d+$/.test(r.name)?r.name:r.name?'Cliente '+r.name.slice(-4):'Cliente';
+const crmPhone=r=>{const m=/^(\d{10,15})@(c\.us|s\.whatsapp\.net)$/.exec(r.chat_id||'');return r.platform==='whatsapp'&&m?m[1]:null};
+function crmErr(e){const m=e?.message||String(e);return e?.code==='PGRST205'||e?.code==='PGRST202'||e?.code==='42P01'?'O CRM ainda não foi ativado no banco de dados.':/etapa_automatica/.test(m)?'Essa etapa muda sozinha, quando o pagamento acontece.':/lead_nao_encontrado/.test(m)?'Lead não encontrado. Atualize a tela.':m}
+function crmAgo(t){if(!t)return'';const m=Math.max(0,Math.floor((Date.now()-new Date(t))/6e4));return m<60?m+' min':m<1440?Math.floor(m/60)+' h':U(Math.floor(m/1440),'dia')}
+async function loadCrm(){const ws=CLOUD.ws.id;if(UI.crmBusy===ws)return;UI.crmBusy=ws;
+  const {data,error}=await CLOUD.sb.from('crm_funil').select('*').order('last_at',{ascending:false,nullsFirst:false}).limit(CRM_MAX);
+  UI.crmBusy=null;if(CLOUD.ws?.id!==ws)return;
+  UI.crm={ws,at:Date.now(),rows:error?(UI.crm?.ws===ws?UI.crm.rows:[]):data||[],err:error?crmErr(error):''};
+  if(R.page==='crm'){const b=$('#crmBoard'),x=b?.scrollLeft||0,typing=document.activeElement?.id==='crmQ';if(b&&typing)crmDraw();else{render();if($('#crmBoard'))$('#crmBoard').scrollLeft=x}}}
+function crmList(){const q=(UI.crmQ||'').toLowerCase().trim(),ag=UI.crmAg||'',tg=UI.crmTag||'';
+  return UI.crm.rows.filter(r=>(!ag||r.agent_id===ag)&&(!tg||r.tags.includes(tg))&&(!q||(crmName(r)+' '+(r.name||'')+' '+(crmPhone(r)||'')+' '+r.tags.join(' ')).toLowerCase().includes(q)))}
+function crmCard(r){const paid=r.paid_cents>0,auto=r.handler&&H_MAP[r.handler]!=='voce';
+  return `<div class="kcard" draggable="true" tabindex="0" role="button" data-id="${esc(r.lead_id)}" onclick="openLead(this.dataset.id)" onkeydown="if(event.key==='Enter')openLead(this.dataset.id)" ondragstart="event.dataTransfer.setData('text/plain',this.dataset.id)">
+   <div class="between" style="flex-wrap:nowrap"><b class="ell">${esc(crmName(r))}</b><span class="dim small" style="flex:none">${crmAgo(r.last_at)}</span></div>
+   <div class="dim small ell">${esc(agName(r.agent_id))}</div>
+   <div class="row" style="gap:5px;margin-top:6px">${r.attention?'<span class="badge red">atenção</span>':''}${r.conversation_id&&!auto?'<span class="badge blue">com você</span>':''}${paid?`<span class="badge green">${brl(r.paid_cents)}</span>`:''}${r.pending_cents>0?`<span class="badge gold">Pix ${brl(r.pending_cents)}</span>`:''}${r.lost_reason?`<span class="badge">${esc(r.lost_reason)}</span>`:''}${r.tags.map(t=>`<span class="badge">#${esc(t)}</span>`).join('')}</div></div>`}
+function crmBoard(){const L=crmList();
+  return CRM_COL.map(([k,l,c])=>{const rs=L.filter(r=>r.stage===k),v=rs.reduce((s,r)=>s+Number(k==='comprou'?r.paid_cents:k==='pagamento'?r.pending_cents:0),0),show=(UI.crmShow||{})[k]||50;
+   return `<section class="kcol" data-k="${k}" aria-label="${l}" ondragover="event.preventDefault();this.classList.add('over')" ondragleave="this.classList.remove('over')" ondrop="event.preventDefault();this.classList.remove('over');moveLead(event.dataTransfer.getData('text/plain'),'${k}')">
+    <div class="kh"><span class="row" style="gap:7px"><i class="dot" style="background:${c}"></i><b>${l}</b></span><span class="dim small">${v?brl(v)+' · ':''}${rs.length}</span></div>
+    <div class="kbody">${rs.slice(0,show).map(crmCard).join('')||`<p class="dim small" style="text-align:center;padding:18px 6px">${CRM_AUTO.includes(k)?'Entra sozinho com o Pix':'Nenhum lead'}</p>`}${rs.length>show?`<button class="btn sm" style="width:100%;justify-content:center" onclick="(UI.crmShow??={})['${k}']=${show+50};crmDraw()">Ver mais ${rs.length-show}</button>`:''}</div></section>`}).join('')}
+function crmDraw(){const b=$('#crmBoard');if(!b)return;const x=b.scrollLeft;b.innerHTML=crmBoard();b.scrollLeft=x}
+function crmJump(k){const b=$('#crmBoard'),c=b?.querySelector(`[data-k="${k}"]`);if(c)b.scrollTo({left:c.offsetLeft-b.offsetLeft,behavior:'smooth'})}
+PAGES.crm=()=>{
+  if(UI.crm?.ws!==CLOUD.ws?.id){loadCrm();return '<p class="muted">Carregando…</p>'}
+  const {rows,err}=UI.crm,tags=[...new Set(rows.flatMap(r=>r.tags))].sort();if(UI.crmTag&&!tags.includes(UI.crmTag))UI.crmTag='';
+  return banners()+`<div class="between" style="margin-bottom:14px"><div><h1>CRM</h1><p class="muted">Seus leads por etapa. A IA move sozinha; você pode arrastar ou trocar a etapa na ficha.</p></div><button class="btn" onclick="loadCrm()">Atualizar</button></div>
+  ${err?`<div class="banner"><span>⚠️ ${esc(err)}</span><button class="btn sm" onclick="loadCrm()">Tentar de novo</button></div>`:''}
+  ${rows.length?`<div class="row" style="margin-bottom:12px"><input class="inp" id="crmQ" style="flex:1 1 200px;width:auto" placeholder="Buscar nome, telefone ou etiqueta" aria-label="Buscar lead" value="${esc(UI.crmQ||'')}" oninput="UI.crmQ=this.value;crmDraw()">
+   <select class="inp" style="flex:0 1 190px;width:auto" aria-label="Agente" onchange="UI.crmAg=this.value;crmDraw()"><option value="">Todos os agentes</option>${S.agents.map(a=>`<option value="${esc(a.id)}" ${UI.crmAg===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select>
+   ${tags.length?`<select class="inp" style="flex:0 1 160px;width:auto" aria-label="Etiqueta" onchange="UI.crmTag=this.value;crmDraw()"><option value="">Toda etiqueta</option>${tags.map(t=>`<option ${UI.crmTag===t?'selected':''}>${esc(t)}</option>`).join('')}</select>`:''}</div>
+  <div class="tabs kjump">${CRM_COL.map(([k,l])=>`<button onclick="crmJump('${k}')">${l}</button>`).join('')}</div>
+  <div class="kanban" id="crmBoard">${crmBoard()}</div>${rows.length>=CRM_MAX?`<p class="hint">Mostrando os ${num(CRM_MAX)} leads mais recentes.</p>`:''}`
+  :err?'':`<div class="card">${empty('users','Nenhum lead ainda','Quando alguém falar com um dos seus agentes, aparece aqui sozinho.',`<a class="btn gold" href="#agentes">Ver agentes</a>`)}</div>`}`;
+};
+AFTER.crm=()=>{if(UI.crm?.ws===CLOUD.ws?.id&&Date.now()-UI.crm.at>3e4)loadCrm()};
+function moveLead(id,k,reason){const r=crmLead(id);if(!r||r.stage===k)return;
+  if(CRM_AUTO.includes(k)){toast('Essa etapa muda sozinha, quando o pagamento acontece.');return crmSync(id)}
+  if(k==='perdido'&&reason===undefined)return modal('Por que perdeu?',`<p class="muted" style="margin-bottom:12px">${esc(crmName(r))}. O motivo ajuda você a ver o que mudar para vender mais.</p><div class="row">${CRM_LOST.map(m=>`<button class="btn" data-m="${m}" onclick="document.getElementById('crmWhy').value=this.dataset.m">${m}</button>`).join('')}</div><div class="field" style="margin-top:14px"><label class="f" for="crmWhy">Motivo (opcional)</label><input class="inp" id="crmWhy" maxlength="200"></div><p class="hint">Isso só organiza o CRM: o agente continua respondendo se a pessoa chamar.</p>`,
+    `<button class="btn" onclick="closeModal()">Cancelar</button><button class="btn gold" data-id="${esc(id)}" onclick="const w=val('crmWhy');closeModal();moveLead(this.dataset.id,'perdido',w)">Marcar como perdido</button>`);
+  return crmMove(r,k,reason||'')}
+async function crmMove(r,k,reason){const old={stage:r.stage,manual:r.manual,lost_reason:r.lost_reason};
+  Object.assign(r,{stage:k,manual:true,lost_reason:k==='perdido'?reason||null:null});crmDraw();
+  const {error}=await CLOUD.sb.rpc('crm_mover',{p_lead:r.lead_id,p_stage:k,p_reason:reason||null});
+  if(error){Object.assign(r,old);crmDraw();crmSync(r.lead_id);return toast(crmErr(error))}
+  toast(`${crmName(r)}: ${crmL(k)}`);if(UI.lead?.id===r.lead_id&&$('#leadBox'))openLead(r.lead_id)}
+function crmSync(id){const s=$('#leadStage');if(s&&UI.lead?.id===id)s.value=crmLead(id).stage}
+async function openLead(id){const r=crmLead(id);if(!r)return;UI.lead={id};
+  if(!$('#leadBox'))modal(esc(crmName(r)),'<div id="leadBox"><p class="muted">Carregando…</p></div>','','lg');
+  const sb=CLOUD.sb,q=(t,o='created_at')=>sb.from(t).select('*').eq('lead_id',id).order(o,{ascending:false}).limit(100);
+  const [n,h,o,m,ms]=await Promise.all([q('crm_notes'),q('sales_stage_history'),q('orders'),sb.from('customer_memory').select('key,value').eq('lead_id',id).order('key'),
+    r.conversation_id?sb.from('messages').select('*').eq('conversation_id',r.conversation_id).order('created_at',{ascending:false}).limit(60):{data:[]}]);
+  if(UI.lead?.id!==id||!$('#leadBox'))return; // fechou ou abriu outro enquanto carregava
+  const bad=[n,h,o,m,ms].find(x=>x.error);if(bad)toast('Parte da ficha não carregou: '+crmErr(bad.error));
+  UI.lead={id,n:n.data||[],h:h.data||[],o:o.data||[],m:m.data||[],ms:(ms.data||[]).slice().reverse(),draft:val('crmNote')};leadDraw()}
+function leadDraw(){const L=UI.lead,r=crmLead(L.id),box=$('#leadBox');if(!r||!box)return;const ph=crmPhone(r),conv=r.conversation_id&&LIVE.convos.some(c=>c.id===r.conversation_id);
+  const line=[...L.n.map(x=>({t:x.created_at,k:x.kind,x:x.text,id:x.id})),...L.h.map(x=>({t:x.created_at,k:'ia',x:(STAGE_L[x.from_stage]||'Início')+' → '+(STAGE_L[x.to_stage]||x.to_stage)+(x.reason?' · '+x.reason:'')}))].sort((a,b)=>new Date(b.t)-new Date(a.t));
+  box.innerHTML=`<div class="row" style="margin-bottom:14px">${ph?`<a class="btn sm" href="https://wa.me/${ph}" target="_blank" rel="noopener">${ic('wa',14)} +${ph}</a>`:''}${conv?`<button class="btn sm gold" onclick="closeModal();UI.convoFilter='todas';go('conversas');openConvo('${esc(r.conversation_id)}')">Abrir conversa</button>`:''}${r.blocked?'<span class="badge red">bloqueou o bot</span>':''}${r.do_not_contact?'<span class="badge red">não quer receber mensagens</span>':''}<span class="muted small">${esc(agName(r.agent_id))}${r.started_at?' · desde '+fmtDate(r.started_at):''}</span></div>
+  <div class="grid g2" style="align-items:start"><div>
+   <div class="field"><label class="f" for="leadStage">Etapa</label><select class="inp" id="leadStage" data-id="${esc(r.lead_id)}" onchange="const k=this.value;this.value=crmLead(this.dataset.id).stage;moveLead(this.dataset.id,k)">${CRM_COL.map(([k,l])=>`<option value="${k}" ${r.stage===k?'selected':''} ${CRM_AUTO.includes(k)&&r.stage!==k?'disabled':''}>${l}</option>`).join('')}</select><p class="hint">${r.manual?'Definida por você. Se a IA avançar a venda, a etapa acompanha.':'Definida pela IA.'}${r.lost_reason?' Motivo: '+esc(r.lost_reason):''}</p></div>
+   <div class="field"><label class="f" for="crmTagIn">Etiquetas</label><div class="row" style="gap:6px;margin-bottom:${r.tags.length?8:0}px">${r.tags.map(t=>`<button class="pill" data-t="${esc(t)}" onclick="setTag(this.dataset.t,false)" aria-label="Remover etiqueta ${esc(t)}">#${esc(t)} ×</button>`).join('')}</div><div class="row" style="flex-wrap:nowrap"><input class="inp" id="crmTagIn" maxlength="30" placeholder="Ex.: vip" onkeydown="if(event.key==='Enter')setTag(this.value,true)"><button class="btn" onclick="setTag(val('crmTagIn'),true)">Adicionar</button></div></div>
+   <h3 style="margin-bottom:6px">Pedidos <span class="muted small">· ${brl(Number(r.paid_cents))} pagos</span></h3><ul class="list" style="margin-bottom:14px">${L.o.map(o=>{const s=OST[o.status]||[o.status||'—',''];return `<li><span>${esc(o.product_name||'Pedido')}<span class="dim small" style="display:block">${o.created_at?fmtDT(o.created_at):''}</span></span><span style="text-align:right"><b>${brl((o.amount_cents||0)+(o.bump_cents||0))}</b><br><span class="badge ${s[1]}">${esc(s[0])}</span></span></li>`}).join('')||'<li class="muted">Nenhum pedido ainda.</li>'}</ul>
+   ${L.m.length?`<h3 style="margin-bottom:6px">O que a IA sabe</h3><ul class="list">${L.m.map(x=>`<li><span class="muted">${esc(x.key.replace(/_/g,' '))}</span><span style="text-align:right">${esc(x.value)}</span></li>`).join('')}</ul>`:''}
+  </div><div>
+   <div class="field"><label class="f" for="crmNote">Nova anotação</label><textarea class="inp" id="crmNote" maxlength="2000" style="min-height:64px" placeholder="Só você vê. A IA não lê.">${esc(L.draft||'')}</textarea><button class="btn gold sm" id="crmNoteBtn" style="margin-top:8px" onclick="addNote()">Salvar anotação</button></div>
+   <h3 style="margin-bottom:6px">Linha do tempo</h3><ul class="list kscroll">${line.map(x=>`<li><span style="min-width:0;overflow-wrap:anywhere;white-space:pre-wrap">${x.k==='nota'?'📝 ':x.k==='ia'?'<span class="badge">IA</span> ':'<span class="badge gold">Você</span> '}${esc(x.x)}<span class="dim small" style="display:block">${fmtDT(x.t)}</span></span>${x.k==='nota'?`<button class="x" aria-label="Apagar anotação" onclick="delNote('${esc(x.id)}')">×</button>`:''}</li>`).join('')||'<li class="muted">Nada registrado ainda.</li>'}</ul>
+   <h3 style="margin:14px 0 6px">Conversa <span class="muted small">· últimas mensagens</span></h3><div class="kscroll" id="leadMsgs" style="display:flex;flex-direction:column;gap:8px">${L.ms.map(m=>`<div class="bub ${m.author==='lead'?'in':'out'}" style="background:${m.author==='lead'?'var(--panel2)':m.author==='humano'?'#3A2F14':'#1D2B3A'}">${md(m.text||'')}<span class="t">${fmtDT(m.created_at)}</span></div>`).join('')||'<p class="muted small">Sem mensagens.</p>'}</div>
+  </div></div>`;
+  const b=$('#leadMsgs');b.scrollTop=b.scrollHeight}
+async function setTag(t,on){t=String(t||'').trim().replace(/^#+/,'').replace(/\s+/g,' ').toLowerCase().slice(0,30);const r=crmLead(UI.lead?.id);if(!t||!r)return;
+  if(on&&r.tags.includes(t))return toast('Este lead já tem essa etiqueta');if(on&&r.tags.length>=20)return toast('Limite de 20 etiquetas por lead');
+  const tags=on?[...r.tags,t]:r.tags.filter(x=>x!==t);
+  const {error}=await CLOUD.sb.from('crm_cards').upsert({workspace_id:CLOUD.ws.id,lead_id:r.lead_id,tags,updated_at:new Date().toISOString()});
+  if(error)return toast(crmErr(error));r.tags=tags;crmDraw();if(UI.lead?.id===r.lead_id&&$('#leadBox')&&UI.lead.n){UI.lead.draft=val('crmNote');leadDraw()}}
+async function addNote(){const text=val('crmNote'),id=UI.lead?.id,b=$('#crmNoteBtn');if(!text||!id)return;b.disabled=true;
+  const {data,error}=await CLOUD.sb.from('crm_notes').insert({workspace_id:CLOUD.ws.id,lead_id:id,text}).select().single();
+  if(error){b.disabled=false;return toast(crmErr(error))}
+  if(UI.lead?.id===id&&$('#leadBox')){UI.lead.n.unshift(data);UI.lead.draft='';leadDraw()}toast('Anotação salva')}
+async function delNote(nid){if(!confirm('Apagar esta anotação?'))return;const L=UI.lead;const {error}=await CLOUD.sb.from('crm_notes').delete().eq('id',nid);if(error)return toast(crmErr(error));
+  L.n=L.n.filter(x=>x.id!==nid);if(UI.lead===L&&$('#leadBox')){L.draft=val('crmNote');leadDraw()}}
 
 // ---------- Relatórios ----------
 PAGES.relatorios=()=>{
