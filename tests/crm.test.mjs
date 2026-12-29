@@ -40,6 +40,10 @@ before(async () => {
   await db.exec("alter table leads add do_not_contact boolean not null default false");
   await db.exec(sql("20261229200000_crm.sql"));
   await db.exec(sql("20261229200000_crm.sql")); // pode rodar de novo
+  await db.exec(`alter table leads add bot_id uuid;
+    create table bots(id uuid primary key default gen_random_uuid(), workspace_id uuid, agent_id text, platform text, instance text, username text, last_seen timestamptz);`);
+  await db.exec(sql("20261210030000_whatsapp_extensao.sql"));
+  for (let i = 0; i < 2; i++) await db.exec(sql("20261229210000_crm_tarefas_relatorio.sql"));
   for (const [u, e] of [[A, "a@x"], [B, "b@x"]]) await db.query("insert into auth.users(id,email) values($1,$2)", [u, e]);
   [wsA, wsB] = (await Promise.all([A, B].map((u) => db.query("select id from workspaces where owner_id=$1", [u])))).map((r) => r.rows[0].id);
   for (const id of ["l1", "l2", "l3"]) {
@@ -89,4 +93,38 @@ test("uma conta não vê nem altera a outra; visitante não acessa nada", async 
   await assert.rejects(as(B, "select crm_mover('l1','novo')"), /lead_nao_encontrado/);
   await assert.rejects(as(B, "insert into crm_notes(workspace_id,lead_id,text) values($1,'l1','x')", [wsA]), /row-level security/);
   for (const q of ["select * from crm_funil", "select * from crm_cards", "select * from crm_notes", "select crm_mover('l1','novo')"]) await assert.rejects(as(null, q), /permission denied/);
+});
+
+const lembra = async () => (await db.query("select crm_lembretes() n")).rows[0].n;
+test("lembrete: espera a extensão, avisa uma vez só e respeita o desligado", async () => {
+  await as(A, "insert into crm_tasks(lead_id,title,due_at) values('l1','Ligar',now()-interval '5 min'),('l1','Futura',now()+interval '1 hour'),('l1','Velha',now()-interval '2 days')");
+  await as(A, "insert into crm_tasks(lead_id,title,due_at,done_at) values('l1','Feita',now()-interval '5 min',now())");
+  assert.equal(await lembra(), 0); // nenhum bot
+  await db.query("insert into bots(workspace_id,agent_id,platform,instance,username,last_seen) values($1,'ag','whatsapp','ext','5511999990000',now()-interval '1 hour')", [wsA]);
+  await db.query("insert into bots(workspace_id,agent_id,platform,instance,username,last_seen) values($1,'agb','whatsapp','ext','5522999990000',now())", [wsB]);
+  assert.equal(await lembra(), 0); // extensão offline; a de outra conta não serve
+  await db.exec("update bots set last_seen=now()");
+  await db.query("insert into agents(workspace_id,id,ai) values($1,'ag','{\"notifyOwner\":false}')", [wsA]);
+  assert.equal(await lembra(), 0);
+  await db.exec("update agents set ai='{}'");
+  assert.equal(await lembra(), 1); assert.equal(await lembra(), 0);
+  const o = (await db.query("select chat_id, workspace_id, payload from wa_outbox")).rows;
+  assert.equal(o.length, 1); assert.equal(o[0].chat_id, "5511999990000@c.us"); assert.equal(o[0].workspace_id, wsA);
+  assert.match(o[0].payload.text, /Ligar \(l1\)/);
+});
+test("relatório: etapas acumuladas, receita, motivos e período", async () => {
+  await db.query("update leads set started_at=now() where workspace_id=$1", [wsA]);
+  await as(A, "select crm_mover('l2','perdido','Achou caro')");
+  await db.query("insert into leads(workspace_id,id,started_at) values($1,'antigo',now()-interval '60 days')", [wsA]);
+  const r = (await as(A, "select crm_relatorio(30) r"))[0].r;
+  assert.deepEqual(r.etapas, [3, 2, 2, 2, 2]); // l1 e l3 compraram; l2 foi movido à mão e perdido
+  assert.deepEqual([r.leads, r.receita_cents, r.aberto_cents, r.perdidos], [3, 1500, 700, 1]);
+  assert.deepEqual(r.motivos, [{ motivo: "Achou caro", n: 1 }]);
+  assert.equal((await as(A, "select crm_relatorio(90) r"))[0].r.leads, 4);
+  assert.equal((await as(B, "select crm_relatorio(3650) r"))[0].r.receita_cents, 0);
+});
+test("tarefas e relatório fechados para outra conta e visitante", async () => {
+  assert.equal((await as(B, "select * from crm_tasks")).length, 0);
+  await assert.rejects(as(A, "select crm_lembretes()"), /permission denied/);
+  for (const q of ["select * from crm_tasks", "select crm_relatorio(30)"]) await assert.rejects(as(null, q), /permission denied/);
 });

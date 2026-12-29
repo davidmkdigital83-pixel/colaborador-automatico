@@ -25,7 +25,7 @@ A chave usada no `index.html` é a chave **publicável** do Supabase. Ela pode f
 - Todas as telas, salvando na nuvem: cada usuário vê só os próprios dados
 - Galeria com upload para o Supabase Storage
 - Simulador de conversa (roteiro e IA) com Pix simulado
-- CRM (`#crm`): leads por etapa, ficha com conversa, pedidos, etiquetas e anotações. Precisa da migração `20261229200000_crm.sql`. Mover um lead à mão não muda o funil da IA; "Pagamento" e "Comprou" vêm só do pedido real
+- CRM (`#crm`): leads por etapa, ficha com conversa, pedidos, etiquetas e anotações. Tem também tarefas com lembrete e relatório de conversão. Precisa das migrações `20261229200000_crm.sql` e `20261229210000_crm_tarefas_relatorio.sql`; o lembrete sai pelo cron `crm-lembretes` (a cada minuto) para o WhatsApp do próprio dono, se a extensão estiver online. Mover um lead à mão não muda o funil da IA; "Pagamento" e "Comprou" vêm só do pedido real
 
 ## Motor dos bots (`supabase/functions/motor`)
 
